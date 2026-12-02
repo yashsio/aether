@@ -25,6 +25,14 @@ struct Codec {
     std::function<std::vector<uint8_t>(const Image& img, std::string* err)> encode;
 };
 
+// One frame of an animation. `delay_ms` is how long to show it (GIF: 1/100 s
+// in the file, already converted to ms). Non-animated images are a 1-frame
+// animation with the default delay.
+struct AnimationFrame {
+    Image img;
+    int delay_ms = 100;
+};
+
 // All codecs compiled into this build.
 const std::vector<Codec>& codecs();
 
@@ -33,6 +41,11 @@ bool decode_image(const uint8_t* data, size_t size, Image* out, std::string* err
 
 // Codec that can encode files with the given extension (no dot), or nullptr.
 const Codec* codec_for_extension(std::string_view ext);
+
+// Decode an animated GIF into all frames (full canvas, RGBA), with per-frame
+// delays in ms. Single-frame GIFs yield one frame. False if not a GIF.
+bool decode_gif_frames(const uint8_t* data, size_t size,
+                       std::vector<AnimationFrame>* out, std::string* err);
 
 // Union of all codec extensions, lower-case (for directory browsing).
 const std::vector<std::string>& browse_extensions();

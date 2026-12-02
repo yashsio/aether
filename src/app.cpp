@@ -161,16 +161,47 @@ void App::set_status(const std::string& msg) {
 }
 
 int64_t App::timer_ms() {
-    if (mStatus.empty())
-        return -1;
-    return std::max<int64_t>(0, mStatusDeadlineMs - now_ms());
+    int64_t timer = -1;
+    if (!mStatus.empty())
+        timer = std::max<int64_t>(0, mStatusDeadlineMs - now_ms());
+    if (mAnimFrames.size() > 1) {
+        const int64_t anim = std::max<int64_t>(0, mAnimNextMs - now_ms());
+        timer = timer < 0 ? anim : std::min(timer, anim);
+    }
+    return timer;
 }
 
 void App::on_timer() {
-    if (!mStatus.empty() && now_ms() >= mStatusDeadlineMs) {
+    const int64_t now = now_ms();
+    bool invalidate = false;
+
+    if (!mStatus.empty() && now >= mStatusDeadlineMs) {
         mStatus.clear();
-        mHost.invalidate();
+        invalidate = true;
     }
+
+    if (mAnimFrames.size() > 1 && now >= mAnimNextMs) {
+        advance_animation();
+        invalidate = true;
+    }
+
+    if (invalidate)
+        mHost.invalidate();
+}
+
+void App::advance_animation() {
+    if (mAnimFrames.size() <= 1)
+        return;
+    mAnimIndex = (mAnimIndex + 1) % mAnimFrames.size();
+    const AnimationFrame& f = mAnimFrames[mAnimIndex];
+    mBase = f.img;
+    mAnimNextMs = now_ms() + f.delay_ms;
+    rebuild_display();
+    // Fit may change if a frame has different size; re-fit in fit mode.
+    if (mFitMode)
+        fit_now();
+    else
+        clamp_offsets();
 }
 
 void App::rebuild_display() {
@@ -187,9 +218,32 @@ void App::rebuild_display() {
 bool App::load_file(const std::string& path, bool rebuild_directory) {
     std::vector<uint8_t> bytes;
     std::string err;
+    if (!read_file(path, &bytes, &err)) {
+        mAnimFrames.clear();
+        mAnimIndex = 0;
+        mAnimNextMs = -1;
+        mHost.set_title("aether");
+        set_status("Failed to load \"" + filename_of(path) + "\"" +
+                   (err.empty() ? "" : ": " + err));
+        return false;
+    }
+
+    const bool is_gif = lowercase_extension(fs::path(path)) == "gif";
     Image img;
-    if (!read_file(path, &bytes, &err) ||
-        !decode_image(bytes.data(), bytes.size(), &img, &err) || img.empty()) {
+    std::vector<AnimationFrame> frames;
+    bool ok = false;
+    if (is_gif && decode_gif_frames(bytes.data(), bytes.size(), &frames, &err) && !frames.empty()) {
+        img = frames[0].img;
+        ok = true;
+    } else {
+        frames.clear();
+        ok = decode_image(bytes.data(), bytes.size(), &img, &err) && !img.empty();
+    }
+
+    if (!ok || img.empty()) {
+        mAnimFrames.clear();
+        mAnimIndex = 0;
+        mAnimNextMs = -1;
         mHost.set_title("aether");
         set_status("Failed to load \"" + filename_of(path) + "\"" +
                    (err.empty() ? "" : ": " + err));
@@ -205,7 +259,17 @@ bool App::load_file(const std::string& path, bool rebuild_directory) {
         mRotation = 0;
     }
 
-    mBase = std::move(img);
+    mAnimIndex = 0;
+    if (frames.size() > 1) {
+        mAnimFrames = std::move(frames);
+        mBase = mAnimFrames[0].img;
+        mAnimNextMs = now_ms() + mAnimFrames[0].delay_ms;
+    } else {
+        mAnimFrames.clear();
+        mAnimNextMs = -1;
+        mBase = std::move(img);
+    }
+
     mRotation = 0;
     rebuild_display();
     fit_now();
@@ -241,6 +305,9 @@ void App::delete_current() {
     if (mFiles.empty()) {
         mMips.clear();
         mBase = Image{};
+        mAnimFrames.clear();
+        mAnimIndex = 0;
+        mAnimNextMs = -1;
         mCurrent = -1;
         mRotation = 0;
         mHost.set_title("aether");

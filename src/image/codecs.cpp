@@ -154,6 +154,47 @@ bool decode_image(const uint8_t* data, size_t size, Image* out, std::string* err
     return false;
 }
 
+namespace {
+constexpr int kMinFrameMs = 10;
+}
+
+bool decode_gif_frames(const uint8_t* data, size_t size,
+                       std::vector<AnimationFrame>* out, std::string* err) {
+    if (!out)
+        return false;
+    out->clear();
+
+    int w = 0, h = 0, frames = 0, comp = 0;
+    int* delays = nullptr;
+    unsigned char* pixels =
+        stbi_load_gif_from_memory(data, static_cast<int>(size), &delays, &w, &h, &frames, &comp, 4);
+    if (!pixels || frames <= 0 || w <= 0 || h <= 0) {
+        if (err && err->empty())
+            *err = stbi_failure_reason() ? stbi_failure_reason() : "not a gif";
+        if (pixels)
+            stbi_image_free(pixels);
+        if (delays)
+            stbi_image_free(delays);
+        return false;
+    }
+
+    const size_t stride = static_cast<size_t>(w) * h * 4;
+    out->reserve(static_cast<size_t>(frames));
+    for (int i = 0; i < frames; ++i) {
+        AnimationFrame f;
+        f.img = Image::create(w, h);
+        std::memcpy(f.img.px.data(), pixels + static_cast<size_t>(i) * stride, stride);
+        const int raw = delays ? delays[i] : 100;
+        f.delay_ms = std::max(kMinFrameMs, raw); // GIF delay is 1/100 s, stb gives ms
+        out->push_back(std::move(f));
+    }
+
+    stbi_image_free(pixels);
+    if (delays)
+        stbi_image_free(delays);
+    return true;
+}
+
 const Codec* codec_for_extension(std::string_view ext) {
     std::string lower(ext);
     std::transform(lower.begin(), lower.end(), lower.begin(),
