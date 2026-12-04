@@ -12,7 +12,8 @@ font rasterizer are vendored (stb).
 
 ## Features
 
-- **Formats** (decode): PNG, JPEG, BMP, TGA, GIF, HDR, PSD, PNM (PPM/PGM/PBM),
+- **Formats** (decode): PNG, JPEG, BMP, TGA, GIF (including animated GIF with
+  per-frame timing), HDR, PSD, PNM (PPM/PGM/PBM),
   PIC, WebP (default build), SVG (rasterized with nanosvg). **Encode** (for
   rotation save): PNG, JPEG, BMP, TGA, WebP (lossless). Rotating an SVG writes
   a `<name>.rotated.png` sibling rather than touching the vector source.

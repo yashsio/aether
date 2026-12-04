@@ -64,6 +64,7 @@ private:
     void rotate_left();
     void save_rotation();
     void rebuild_display();
+    void advance_animation();
     void update_title();
     void set_status(const std::string& msg);
     std::string meta_text() const;
@@ -75,6 +76,10 @@ private:
 
     std::vector<Image> mMips;
     Image mBase; // original (pre-rotation) pixels
+    // Animated GIF: all frames + timing. Empty for stills.
+    std::vector<AnimationFrame> mAnimFrames;
+    size_t mAnimIndex = 0;
+    int64_t mAnimNextMs = -1;
     std::vector<std::string> mFiles;
     int mCurrent = -1;
     int mRotation = 0; // degrees, clockwise

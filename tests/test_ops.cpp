@@ -296,6 +296,38 @@ void test_svg_decode() {
     CHECK(!err.empty());
 }
 
+void test_decode_gif_frames() {
+    // Minimal 1x1 two-frame GIF89a (red, then blue).
+    static const unsigned char kAnimGif[] = {
+        0x47,0x49,0x46,0x38,0x39,0x61,0x01,0x00,0x01,0x00,0xf0,0x00,0x00,0xff,0x00,0x00,
+        0x00,0x00,0x00,0x21,0xff,0x0b,0x4e,0x45,0x54,0x53,0x43,0x41,0x50,0x45,0x32,0x2e,
+        0x30,0x03,0x01,0x00,0x00,0x00,0x21,0xf9,0x04,0x00,0x00,0x00,0x00,0x00,0x2c,0x00,
+        0x00,0x00,0x00,0x01,0x00,0x01,0x00,0x00,0x02,0x02,0x44,0x01,0x00,0x21,0xf9,0x04,
+        0x00,0x00,0x00,0x00,0x00,0x2c,0x00,0x00,0x00,0x00,0x01,0x00,0x01,0x00,0x80,0x00,
+        0x00,0xff,0x00,0x00,0x00,0x02,0x02,0x44,0x01,0x00,0x3b
+    };
+
+    std::vector<aether::AnimationFrame> frames;
+    std::string err;
+    CHECK(aether::decode_gif_frames(kAnimGif, sizeof(kAnimGif), &frames, &err));
+    CHECK(frames.size() == 2);
+    if (frames.size() == 2) {
+        CHECK(frames[0].img.w == 1 && frames[0].img.h == 1);
+        CHECK(frames[1].img.w == 1 && frames[1].img.h == 1);
+        CHECK(frames[0].delay_ms >= 10);
+        CHECK(frames[1].delay_ms >= 10);
+        CHECK(frames[0].img.px.size() == 4);
+        // first frame is red
+        CHECK(frames[0].img.px[0] == 255 && frames[0].img.px[1] == 0 &&
+              frames[0].img.px[2] == 0 && frames[0].img.px[3] == 255);
+    }
+
+    // Non-GIF data fails cleanly.
+    const uint8_t not_gif[] = {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a};
+    CHECK(!aether::decode_gif_frames(not_gif, sizeof(not_gif), &frames, &err));
+    CHECK(!err.empty());
+}
+
 // The window surface is ARGB8888 with no compositor blur; every pixel we
 // emit must be fully opaque (alpha byte 0xFF) or the window shows through.
 void test_render_is_opaque() {
@@ -357,6 +389,7 @@ int main() {
     test_build_mips();
     test_codec_roundtrip();
     test_save_image();
+    test_decode_gif_frames();
     test_svg_decode();
     test_read_file();
     test_render_is_opaque();
