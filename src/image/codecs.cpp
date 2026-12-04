@@ -169,8 +169,10 @@ bool decode_gif_frames(const uint8_t* data, size_t size,
     unsigned char* pixels =
         stbi_load_gif_from_memory(data, static_cast<int>(size), &delays, &w, &h, &frames, &comp, 4);
     if (!pixels || frames <= 0 || w <= 0 || h <= 0) {
-        if (err && err->empty())
-            *err = stbi_failure_reason() ? stbi_failure_reason() : "not a gif";
+        if (err && err->empty()) {
+            const char* reason = stbi_failure_reason();
+            *err = (reason && reason[0]) ? reason : "not a gif";
+        }
         if (pixels)
             stbi_image_free(pixels);
         if (delays)
