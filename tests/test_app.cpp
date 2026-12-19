@@ -13,6 +13,8 @@
 #include <thread>
 #include <vector>
 
+#include <unistd.h>
+
 namespace {
 
 int g_failures = 0;
@@ -294,11 +296,33 @@ void test_cached_reload_and_prefix() {
 } // namespace
 
 int main() {
+    // Isolate relative test fixtures from test_ops and from parallel CTest
+    // invocations that share the build directory.
+    std::error_code ec;
+    const std::filesystem::path old_cwd = std::filesystem::current_path(ec);
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path(ec) /
+        ("aether-app-tests-" + std::to_string(static_cast<long>(::getpid())));
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        std::fprintf(stderr, "cannot create test directory: %s\n", ec.message().c_str());
+        return 1;
+    }
+    std::filesystem::current_path(dir, ec);
+    if (ec) {
+        std::fprintf(stderr, "cannot enter test directory: %s\n", ec.message().c_str());
+        return 1;
+    }
+
     test_async_load_and_compose();
     test_navigation_keys_and_modifiers();
     test_double_click_proximity_and_zoom();
     test_svg_reraster_in_app();
     test_cached_reload_and_prefix();
+
+    std::filesystem::current_path(old_cwd, ec);
+    std::filesystem::remove_all(dir, ec);
     if (g_failures) {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);
         return 1;
