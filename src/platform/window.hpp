@@ -40,6 +40,7 @@ public:
     void invalidate() override;
     void quit() override { mRunning = false; }
     void wake() override;
+    void toggle_fullscreen() override;
     int wake_fd() const { return mWakeFd; }
     int width() const override { return mWidth; }
     int height() const override { return mHeight; }
@@ -97,6 +98,7 @@ private:
     bool mConfigured = false;
     bool mDirty = true;
     bool mRunning = true;
+    bool mFullscreen = false;
 
     std::set<wl_output*> mEnteredOutputs;
 

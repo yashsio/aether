@@ -29,6 +29,10 @@ public:
 
     bool ok() const { return mHasPointer || mHasKeyboard; }
 
+    // Keyboard repeat timer integrated into the main loop poll timeout.
+    int64_t timer_ms() const;
+    void on_timer();
+
 private:
     // wl_seat
     static void handle_capabilities(void* data, wl_seat* seat, uint32_t capabilities);
@@ -111,6 +115,14 @@ private:
     bool mHasDiscrete = false;
     int32_t mDiscreteX = 0, mDiscreteY = 0;
     bool mScrollPending = false;
+
+    // Keyboard auto-repeat state.
+    int32_t mRepeatRate = 0; // keys per second, 0 = off
+    int32_t mRepeatDelayMs = 0;
+    bool mRepeatActive = false;
+    uint32_t mRepeatKey = 0; // Wayland/evdev keycode
+    Key mRepeatMapped = Key::Unknown;
+    int64_t mRepeatDeadlineMs = -1;
 
     uint32_t mEnterSerial = 0;
     bool mPointerOver = false;

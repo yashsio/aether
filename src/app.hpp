@@ -122,6 +122,7 @@ private:
     bool mShowHelp = false;
 
     double mLastX = 0, mLastY = 0;
+    double mLastClickX = 0, mLastClickY = 0;
     uint32_t mLastClickMs = 0;
     bool mHaveClick = false;
 

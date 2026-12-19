@@ -629,11 +629,16 @@ void App::on_pointer_motion(double x, double y, uint32_t) {
 }
 
 void App::on_pointer_press(uint32_t time_ms, double x, double y) {
-    if (mHaveClick && time_ms - mLastClickMs < 400) {
+    const double dx = x - mLastClickX;
+    const double dy = y - mLastClickY;
+    const bool nearby = dx * dx + dy * dy <= 6.0 * 6.0;
+    if (mHaveClick && time_ms - mLastClickMs < 400 && nearby) {
         toggle_fit();
         mHaveClick = false;
     } else {
         mLastClickMs = time_ms;
+        mLastClickX = x;
+        mLastClickY = y;
         mHaveClick = true;
     }
     mDragging = true;
@@ -670,7 +675,7 @@ void App::on_scroll(bool ctrl, bool pixel, double dx, double dy) {
 }
 
 void App::on_key(Key key, unsigned mods) {
-    if (mods == MOD_CTRL) {
+    if (mods & MOD_CTRL) {
         switch (key) {
         case Key::M:
             mShowMeta = !mShowMeta;
@@ -709,11 +714,20 @@ void App::on_key(Key key, unsigned mods) {
         break;
     case Key::Right:
     case Key::Down:
+    case Key::Space:
+    case Key::PageDown:
         navigate(1);
         break;
     case Key::Left:
     case Key::Up:
+    case Key::PageUp:
         navigate(-1);
+        break;
+    case Key::Q:
+        mHost.quit();
+        break;
+    case Key::F11:
+        mHost.toggle_fullscreen();
         break;
     case Key::Delete:
     case Key::Backspace:
@@ -782,7 +796,9 @@ std::string App::help_text() {
     t += "  F / Double-click: Toggle fit/1:1\n";
     t += "  0/1: Reset to 1:1\n";
     t += "  +/-: Zoom\n";
-    t += "  Arrow keys: Navigate images (wraps)\n";
+    t += "  Arrows / Space / PgUp / PgDn: Navigate (wraps)\n";
+    t += "  F11: Toggle fullscreen\n";
+    t += "  Q: Quit\n";
     t += "  Delete/Backspace: Delete current image\n";
     t += "  Ctrl+M / M: Toggle metadata\n";
     t += "  Ctrl+R: Rotate right (90\u00b0)\n";

@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -101,7 +102,11 @@ int main(int argc, char** argv) {
         }
 
         // Nothing to draw: sleep until the next event or timer deadline.
-        const int timeout = static_cast<int>(app.timer_ms());
+        int64_t wait_ms = app.timer_ms();
+        const int64_t input_ms = input.timer_ms();
+        if (input_ms >= 0 && (wait_ms < 0 || input_ms < wait_ms))
+            wait_ms = input_ms;
+        const int timeout = wait_ms < 0 ? -1 : static_cast<int>(std::min<int64_t>(wait_ms, 60000));
 
         while (wl_display_prepare_read(display) != 0) {
             if (wl_display_dispatch_pending(display) < 0) {
@@ -127,6 +132,7 @@ int main(int argc, char** argv) {
         if (r == 0) {
             wl_display_cancel_read(display);
             app.on_timer();
+            input.on_timer();
             continue;
         }
         if (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {

@@ -104,6 +104,17 @@ void Window::invalidate() {
     mDirty = true;
 }
 
+void Window::toggle_fullscreen() {
+    if (!mToplevel)
+        return;
+    mFullscreen = !mFullscreen;
+    if (mFullscreen)
+        xdg_toplevel_set_fullscreen(mToplevel, nullptr);
+    else
+        xdg_toplevel_unset_fullscreen(mToplevel);
+    flush();
+}
+
 bool Window::dispatch_pending() {
     return wl_display_dispatch_pending(mConn.display()) >= 0;
 }

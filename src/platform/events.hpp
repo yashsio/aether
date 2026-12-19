@@ -27,6 +27,11 @@ enum class Key {
     Delete,
     Backspace,
     Escape,
+    Q,
+    Space,
+    PageUp,
+    PageDown,
+    F11,
 };
 
 enum Mods : unsigned {
@@ -75,6 +80,8 @@ struct Host {
     virtual int buffer_scale() const = 0;
     // Exact (possibly fractional) buffer scale; defaults to the integer one.
     virtual double buffer_scale_exact() const { return buffer_scale(); }
+    // Toggle compositor fullscreen (F11); default no-op.
+    virtual void toggle_fullscreen() {}
     // Thread-safe wakeup for background work; default no-op (tests poll).
     virtual void wake() {}
     virtual ~Host() = default;
