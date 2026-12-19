@@ -25,7 +25,7 @@ jobs:
         run: |
           nix develop --command bash -c '
             set -euo pipefail
-            cmake -B build -DAETHER_WEBP_SYSTEM=ON -DCMAKE_BUILD_TYPE=Debug \
+            cmake -B build -DAETHER_WEBP_SYSTEM=ON -DAETHER_GL=ON -DCMAKE_BUILD_TYPE=Debug \
               -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
               -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
             cmake --build build -j"$(nproc)"
