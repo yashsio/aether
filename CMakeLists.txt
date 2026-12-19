@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(aether LANGUAGES C CXX)
+project(aether VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,6 +11,7 @@ endif()
 
 add_compile_options(-Wall -Wextra)
 
+include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
 pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
@@ -140,8 +141,12 @@ add_executable(aether
 target_include_directories(aether PRIVATE src "${GEN_DIR}" third_party third_party/stb)
 target_link_libraries(aether PRIVATE aether_core PkgConfig::WAYLAND PkgConfig::WAYLAND_CURSOR
                                       PkgConfig::XKBCOMMON)
+target_compile_definitions(aether PRIVATE AETHER_VERSION="${PROJECT_VERSION}")
 
-install(TARGETS aether RUNTIME DESTINATION bin)
+install(TARGETS aether RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES assets/aether.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES assets/aether.svg
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 
 enable_testing()
 add_executable(aether_tests tests/test_ops.cpp)

@@ -62,6 +62,8 @@ Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) 
     xdg_toplevel_add_listener(mToplevel, &toplevel_listener, this);
     xdg_toplevel_set_app_id(mToplevel, "aether");
     xdg_toplevel_set_title(mToplevel, "aether");
+    // Keep the window usable for at least the help overlay.
+    xdg_toplevel_set_min_size(mToplevel, 320, 240);
 
     // Initial commit without a buffer to solicit the first configure event.
     wl_surface_commit(mSurface);

@@ -316,6 +316,20 @@ bool App::load_file(const std::string& path, bool rebuild_directory) {
     return true;
 }
 
+bool App::load_files(const std::vector<std::string>& paths) {
+    if (paths.empty())
+        return false;
+    if (paths.size() == 1)
+        return load_file(paths.front(), true);
+    mFiles.clear();
+    mFiles.reserve(paths.size());
+    for (const std::string& p : paths)
+        mFiles.push_back(absolute_normalized(p));
+    mCurrent = 0;
+    mRotation = 0;
+    return load_file(mFiles.front(), false);
+}
+
 void App::install_loaded(const std::shared_ptr<const LoadedImage>& loaded) {
     if (!loaded)
         return;

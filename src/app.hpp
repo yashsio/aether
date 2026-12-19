@@ -31,6 +31,9 @@ public:
     // surrounding folder becomes the navigation list. Decoding runs on a
     // background worker; a cached image installs immediately.
     bool load_file(const std::string& path, bool rebuild_directory = true);
+    // Open one path as a folder-navigation source, or several explicit files
+    // as a fixed navigation list (first one displayed).
+    bool load_files(const std::vector<std::string>& paths);
 
     // Compose one frame into `px` (ARGB8888, buf_w * buf_h).
     void compose(uint32_t* px, int buf_w, int buf_h);

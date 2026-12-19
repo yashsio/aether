@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 using namespace aether;
 
@@ -45,10 +46,54 @@ double elapsed_ms(std::chrono::steady_clock::time_point t0) {
 
 } // namespace
 
+#ifndef AETHER_VERSION
+#define AETHER_VERSION "0.2.0"
+#endif
+
+namespace {
+
+void print_usage(FILE* out) {
+    std::fprintf(out,
+                 "usage: aether [options] <image> [image...]\n"
+                 "\n"
+                 "Minimal Wayland image viewer. Opens <image> inside its folder;\n"
+                 "with several images they form the navigation list. Files can\n"
+                 "also be dropped onto the running window.\n"
+                 "\n"
+                 "options:\n"
+                 "  -h, --help     show this help and exit\n"
+                 "  -V, --version  print version and exit\n"
+                 "  --             stop option parsing\n");
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::fprintf(stderr, "usage: aether <image>\n");
-        std::fprintf(stderr, "(files can also be dropped onto the window after launch)\n");
+    std::vector<std::string> paths;
+    bool options = true;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (options && arg == "--") {
+            options = false;
+            continue;
+        }
+        if (options && (arg == "-h" || arg == "--help")) {
+            print_usage(stdout);
+            return 0;
+        }
+        if (options && (arg == "-V" || arg == "--version")) {
+            std::printf("aether %s\n", AETHER_VERSION);
+            return 0;
+        }
+        if (options && arg.size() > 1 && arg[0] == '-') {
+            std::fprintf(stderr, "aether: unknown option '%s'\n", arg.c_str());
+            print_usage(stderr);
+            return 2;
+        }
+        paths.push_back(arg);
+    }
+    if (paths.empty()) {
+        print_usage(stderr);
         return 1;
     }
 
@@ -72,7 +117,7 @@ int main(int argc, char** argv) {
     Input input(conn, app, window);
     Dnd dnd(conn, app, window);
 
-    app.load_file(argv[1]);
+    app.load_files(paths);
 
     Bench bench;
     wl_display* display = conn.display();

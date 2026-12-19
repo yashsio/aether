@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Aether
+GenericName=Image Viewer
+Comment=Minimal, fast Wayland image viewer
+Exec=aether %F
+Icon=aether
+Terminal=false
+Categories=Graphics;Viewer;
+MimeType=image/png;image/jpeg;image/bmp;image/x-bmp;image/x-ms-bmp;image/gif;image/tga;image/x-tga;image/x-hdr;image/vnd.adobe.photoshop;image/x-portable-pixmap;image/x-portable-graymap;image/x-portable-bitmap;image/x-pnm;image/webp;image/svg+xml;
+StartupNotify=true
+StartupWMClass=aether
