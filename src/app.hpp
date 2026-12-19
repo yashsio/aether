@@ -35,6 +35,8 @@ public:
     // as a fixed navigation list (first one displayed).
     bool load_files(const std::vector<std::string>& paths);
 
+    // Build the current frame descriptor for a physical buffer size.
+    Frame frame(int buf_w, int buf_h) const;
     // Compose one frame into `px` (ARGB8888, buf_w * buf_h).
     void compose(uint32_t* px, int buf_w, int buf_h);
 

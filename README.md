@@ -36,6 +36,11 @@ font rasterizer are vendored (stb).
 - **Safety**: decode and file-size limits guard against decompression bombs;
   JPEG/PNG EXIF orientation is applied on decode; rotations are saved via
   temp-file + atomic rename.
+- **Optional GPU presentation** (`-DAETHER_GL=ON`): uploads the image and its
+  mip levels to GLES2 textures and presents through EGL, blending the
+  CPU-rasterized text overlays in a second texture. Falls back to the default
+  `wl_shm` CPU renderer automatically when EGL/GLES2 is unavailable or a
+  surface/context error occurs.
 - Ships a `.desktop` entry, scalable icon and image MIME associations.
 
 ---
@@ -65,6 +70,14 @@ system libwebp through `pkg-config` instead (the `libwebp` + `libwebpdemux`
 modules are needed; what the Nix package does). SVG support is always
 compiled in via the vendored nanosvg.
 
+The optional GPU path is off by default and enabled with `-DAETHER_GL=ON`.
+It needs the `egl`, `glesv2` and `wayland-egl` pkg-config modules at build
+time plus an EGL/GLES2 driver (Mesa) at runtime. The flake dev shell includes
+`libglvnd` and `mesa`, and the dynamic flake package builds with the GPU path
+enabled (the static package stays CPU-only). If EGL initialization or the GL
+context fails, Aether prints a one-line reason and continues on the `wl_shm`
+path.
+
 ---
 
 ## Build Instructions
@@ -73,7 +86,7 @@ compiled in via the vendored nanosvg.
 
 The repo ships a flake providing the exact toolchain (GCC, CMake,
 `pkg-config`, Wayland, `wayland-scanner`, `wayland-protocols`,
-`libxkbcommon`, `libffi`, `libwebp`, `clangd`, `gdb`):
+`libxkbcommon`, `libffi`, `libwebp`, `libglvnd`, `mesa`, `clangd`, `gdb`):
 
     nix develop                          # enter the dev shell
     cmake -B build                       # configure
@@ -87,17 +100,20 @@ Install the toolchain and Wayland development packages:
 
     sudo apt install build-essential cmake pkg-config \
         libwayland-dev libxkbcommon-dev libffi-dev libwebp-dev     # Debian/Ubuntu
+    # optional GPU backend: add libegl-dev libgles-dev libwayland-egl-backend-dev
     # or
     sudo dnf install gcc-c++ cmake pkgconf \
         wayland-devel wayland-protocols-devel libxkbcommon-devel libffi-devel \
         libwebp-devel     # Fedora
+    # optional GPU backend: add libglvnd-devel
     # or
     sudo pacman -S base-devel cmake pkgconf \
         wayland wayland-protocols libxkbcommon libffi libwebp  # Arch
+    # optional GPU backend: add libglvnd mesa
 
 Then:
 
-    cmake -B build
+    cmake -B build                    # add -DAETHER_GL=ON for the GPU path
     cmake --build build -j"$(nproc)"
     ./build/aether path/to/photo.jpg
 

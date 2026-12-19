@@ -34,4 +34,9 @@ struct Frame {
 // Compose into `px` (XRGB8888, buf_w * buf_h, tightly packed, top-left origin).
 void render_frame(const Frame& f, uint32_t* px);
 
+// Render only the metadata/help/status overlays into `out`, which must be a
+// buf_w x buf_h straight-alpha RGBA image (cleared to transparent first).
+// Used by the optional GPU backend to blend overlays in a single texture pass.
+void render_overlays_rgba(const Frame& f, Image* out);
+
 } // namespace aether

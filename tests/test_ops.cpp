@@ -858,6 +858,34 @@ void test_render_is_opaque() {
     aether::render_frame(f2, px2.data());
     for (uint32_t p : px2)
         CHECK((p >> 24) == 0xFFu);
+
+    // The GPU path renders overlays into a straight-alpha RGBA image and
+    // blends it over the image. Over a black backdrop it must match the CPU
+    // overlay result pixel for pixel (same geometry, text layout and alpha).
+    std::vector<uint32_t> cpu(static_cast<size_t>(W) * H, 0);
+    aether::Frame fo = f;
+    fo.base = nullptr;
+    fo.mips = nullptr;
+    aether::render_frame(fo, cpu.data());
+    Image overlay = Image::create(W, H);
+    aether::render_overlays_rgba(fo, &overlay);
+    bool saw_overlay = false;
+    int max_diff = 0;
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const uint8_t* o = overlay.row(y) + x * 4;
+            if (o[3] != 0)
+                saw_overlay = true;
+            const uint32_t p = cpu[static_cast<size_t>(y) * W + x];
+            for (int c = 0; c < 3; ++c) {
+                const int got = (o[c] * o[3] + 127) / 255;
+                const int want = static_cast<int>((p >> (16 - c * 8)) & 0xFF);
+                max_diff = std::max(max_diff, std::abs(got - want));
+            }
+        }
+    }
+    CHECK(saw_overlay);
+    CHECK(max_diff <= 2);
 }
 
 } // namespace

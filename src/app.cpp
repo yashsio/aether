@@ -895,7 +895,7 @@ std::string App::meta_text() const {
     return text;
 }
 
-void App::compose(uint32_t* px, int buf_w, int buf_h) {
+Frame App::frame(int buf_w, int buf_h) const {
     Frame f;
     const Image& disp = display_image();
     f.base = disp.empty() ? nullptr : &disp;
@@ -914,6 +914,11 @@ void App::compose(uint32_t* px, int buf_w, int buf_h) {
     if (mShowHelp)
         f.help = help_text();
     f.status = mStatus;
+    return f;
+}
+
+void App::compose(uint32_t* px, int buf_w, int buf_h) {
+    const Frame f = frame(buf_w, buf_h);
     render_frame(f, px);
 }
 

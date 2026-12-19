@@ -135,8 +135,8 @@ int main(int argc, char** argv) {
 
         if (window.dirty()) {
             const auto t0 = std::chrono::steady_clock::now();
-            const bool ok = window.render(
-                [&](uint32_t* px, int w, int h) { app.compose(px, w, h); });
+            const Frame frame = app.frame(window.buffer_width(), window.buffer_height());
+            const bool ok = window.render(frame);
             if (ok) {
                 window.clear_dirty();
                 bench.add(elapsed_ms(t0));

@@ -2,11 +2,13 @@
 
 #include "platform/connection.hpp"
 #include "platform/events.hpp"
+#include "render/render.hpp"
 #include "xdg-shell-protocol.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <set>
 #include <string>
 
@@ -18,6 +20,9 @@ struct wp_viewport;
 namespace aether {
 
 class Connection;
+#ifdef AETHER_GL
+class GlRenderer;
+#endif
 class ShmPool;
 // The xdg-shell toplevel window. Implements Host for the app.
 class Window : public Host {
@@ -56,9 +61,14 @@ public:
     void clear_dirty() { mDirty = false; }
     bool configured() const { return mConfigured; }
 
-    // Compose `pixels` (ARGB, buf_w*buf_h) and commit it to the screen.
-    // `compose` receives (pixels, buf_w, buf_h).
-    bool render(const std::function<void(uint32_t*, int, int)>& compose);
+    // Physical buffer dimensions for the current logical size/scale.
+    int buffer_width() const;
+    int buffer_height() const;
+
+    // Render `frame` (which must match buffer_width()/buffer_height()) and
+    // present it. Uses the optional EGL/GLES2 backend when built in and
+    // available, otherwise the wl_shm CPU path.
+    bool render(const Frame& frame);
 
     // wl_display event pumping helpers for the main loop.
     bool dispatch_pending(); // false on connection error
@@ -84,6 +94,7 @@ private:
                                         uint32_t scale_120ths);
 
     void recompute_scale();
+    void configure_surface_scale();
 
     Connection& mConn;
     Events* mEvents = nullptr;
@@ -111,7 +122,10 @@ private:
     bool mFrameReady = true; // no frame callback outstanding
     int mWakeFd = -1;
     bool mResizePending = false; // size changed since last commit
-
+#ifdef AETHER_GL
+    std::unique_ptr<GlRenderer> mGl;
+    bool mGlTried = false;
+#endif
 };
 
 } // namespace aether

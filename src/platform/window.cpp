@@ -2,6 +2,9 @@
 
 #include "platform/connection.hpp"
 #include "platform/shm_pool.hpp"
+#ifdef AETHER_GL
+#include "platform/gl_renderer.hpp"
+#endif
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-shell-protocol.h"
@@ -11,6 +14,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 
 namespace aether {
@@ -71,6 +75,9 @@ Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) 
 }
 
 Window::~Window() {
+#ifdef AETHER_GL
+    mGl.reset();
+#endif
     if (mViewport)
         wp_viewport_destroy(mViewport);
     if (mFractionalScale)
@@ -125,16 +132,59 @@ bool Window::flush() {
     return wl_display_flush(mConn.display()) >= 0 || errno == EAGAIN;
 }
 
-bool Window::render(const std::function<void(uint32_t*, int, int)>& compose) {
-    if (!mConfigured || !mPool || mWidth <= 0 || mHeight <= 0)
+int Window::buffer_width() const {
+    const double exact = buffer_scale_exact();
+    return std::max(1, static_cast<int>(std::ceil(mWidth * exact - 1e-6)));
+}
+
+int Window::buffer_height() const {
+    const double exact = buffer_scale_exact();
+    return std::max(1, static_cast<int>(std::ceil(mHeight * exact - 1e-6)));
+}
+
+void Window::configure_surface_scale() {
+    if (mFractional) {
+        wl_surface_set_buffer_scale(mSurface, 1);
+        wp_viewport_set_destination(mViewport, mWidth, mHeight);
+    } else {
+        wl_surface_set_buffer_scale(mSurface, mScale);
+    }
+}
+
+bool Window::render(const Frame& frame) {
+    if (!mConfigured || mWidth <= 0 || mHeight <= 0)
+        return false;
+    const int bw = buffer_width();
+    const int bh = buffer_height();
+    if (frame.buf_w != bw || frame.buf_h != bh)
+        return false;
+
+#ifdef AETHER_GL
+    if (!mGlTried) {
+        mGlTried = true;
+        mGl = std::make_unique<GlRenderer>(mConn.display(), mSurface, bw, bh);
+        if (!mGl->ok()) {
+            std::fprintf(stderr, "aether: EGL/GLES2 unavailable (%s); using wl_shm\n",
+                         mGl->error().c_str());
+            mGl.reset();
+        }
+    }
+    if (mGl) {
+        configure_surface_scale();
+        if (mGl->render(frame))
+            return true;
+        std::fprintf(stderr, "aether: GLES2 render failed (%s); falling back to wl_shm\n",
+                     mGl->error().c_str());
+        mGl.reset();
+    }
+#endif
+
+    if (!mPool)
         return false;
     // Pace commits to the compositor's frame callbacks (one frame in flight)
     // so animation/input redraws never outrun the display refresh.
     if (!mFrameReady)
         return false;
-    const double exact = buffer_scale_exact();
-    const int bw = std::max(1, static_cast<int>(std::ceil(mWidth * exact - 1e-6)));
-    const int bh = std::max(1, static_cast<int>(std::ceil(mHeight * exact - 1e-6)));
 
     ShmPool::Slot* slot = mPool->acquire(bw, bh, [this]() -> bool {
         // Block until the compositor releases a buffer (or we die).
@@ -147,14 +197,9 @@ bool Window::render(const std::function<void(uint32_t*, int, int)>& compose) {
     if (!slot)
         return false;
 
-    compose(slot->data, slot->w, slot->h);
+    render_frame(frame, slot->data);
 
-    if (mFractional) {
-        wl_surface_set_buffer_scale(mSurface, 1);
-        wp_viewport_set_destination(mViewport, mWidth, mHeight);
-    } else {
-        wl_surface_set_buffer_scale(mSurface, mScale);
-    }
+    configure_surface_scale();
     wl_surface_attach(mSurface, slot->buffer, 0, 0);
     if (mConn.compositor_version() >= 4)
         wl_surface_damage_buffer(mSurface, 0, 0, slot->w, slot->h);

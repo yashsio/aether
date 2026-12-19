@@ -403,7 +403,179 @@ void draw_overlay(const Frame& f, uint32_t* px, const std::string& text, int bas
     }
 }
 
+// --- overlays into a transparent straight-alpha RGBA image (GPU path) -----
+
+inline void blend_overlay_pixel(uint8_t* d, int r, int g, int b, int sa) {
+    if (sa <= 0)
+        return;
+    if (sa >= 255) {
+        d[0] = static_cast<uint8_t>(r);
+        d[1] = static_cast<uint8_t>(g);
+        d[2] = static_cast<uint8_t>(b);
+        d[3] = 255;
+        return;
+    }
+    const int da = d[3];
+    if (da == 0) {
+        d[0] = static_cast<uint8_t>(r);
+        d[1] = static_cast<uint8_t>(g);
+        d[2] = static_cast<uint8_t>(b);
+        d[3] = static_cast<uint8_t>(sa);
+        return;
+    }
+    const int outa = sa + (da * (255 - sa) + 127) / 255;
+    if (outa <= 0) {
+        std::memset(d, 0, 4);
+        return;
+    }
+    const int dst_weight = da * (255 - sa);
+    const int src_weight = sa * 255;
+    const int denom = outa * 255;
+    const auto mix = [&](int sc, int dc) {
+        const int v = (sc * src_weight + dc * dst_weight + denom / 2) / denom;
+        return static_cast<uint8_t>(std::clamp(v, 0, 255));
+    };
+    d[0] = mix(r, d[0]);
+    d[1] = mix(g, d[1]);
+    d[2] = mix(b, d[2]);
+    d[3] = static_cast<uint8_t>(std::clamp(outa, 0, 255));
+}
+
+void fill_rounded_rgba(Image& img, Rect r, int radius, int alpha) {
+    if (alpha <= 0 || r.w <= 0 || r.h <= 0)
+        return;
+    const int x0 = std::max(0, r.x), x1 = std::min(img.w, r.x + r.w);
+    const int y0 = std::max(0, r.y), y1 = std::min(img.h, r.y + r.h);
+    if (x1 <= x0 || y1 <= y0)
+        return;
+    radius = std::min({radius, r.w / 2, r.h / 2});
+    const long r2 = static_cast<long>(radius) * radius;
+    for (int y = y0; y < y1; ++y) {
+        uint8_t* row = img.row(y);
+        for (int x = x0; x < x1; ++x) {
+            if (radius > 0) {
+                const int cx = (x < r.x + radius)   ? r.x + radius - x
+                               : (x >= r.x + r.w - radius) ? x - (r.x + r.w - radius - 1)
+                                                           : 0;
+                const int cy = (y < r.y + radius)   ? r.y + radius - y
+                               : (y >= r.y + r.h - radius) ? y - (r.y + r.h - radius - 1)
+                                                           : 0;
+                if (cx > 0 && cy > 0 &&
+                    static_cast<long>(cx) * cx + static_cast<long>(cy) * cy > r2)
+                    continue;
+            }
+            blend_overlay_pixel(row + static_cast<size_t>(x) * 4, 0, 0, 0, alpha);
+        }
+    }
+}
+
+void draw_line_rgba(Image& img, const Font& font, int fpx, int pen_x, int y,
+                    const std::string& line) {
+    const int base = y + font.ascent(fpx);
+    size_t i = 0;
+    int x = pen_x;
+    while (i < line.size()) {
+        const unsigned char c = static_cast<unsigned char>(line[i]);
+        size_t len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        if (i + len > line.size())
+            len = 1;
+        uint32_t cp = c;
+        if (len > 1) {
+            cp = c & (0x7F >> (len + 1));
+            for (size_t k = 1; k < len; ++k)
+                cp = (cp << 6) | (static_cast<unsigned char>(line[i + k]) & 0x3F);
+        }
+        i += len;
+
+        const Font::Glyph* g = font.glyph(fpx, cp);
+        if (!g)
+            continue;
+        if (g->w > 0 && g->h > 0) {
+            const int gx0 = x + g->xoff;
+            const int gy0 = base + g->yoff;
+            for (int yy = 0; yy < g->h; ++yy) {
+                const int dy = gy0 + yy;
+                if (dy < 0 || dy >= img.h)
+                    continue;
+                uint8_t* row = img.row(dy);
+                const uint8_t* arow = g->alpha.data() + static_cast<size_t>(yy) * g->w;
+                for (int xx = 0; xx < g->w; ++xx) {
+                    const int dx = gx0 + xx;
+                    if (dx < 0 || dx >= img.w)
+                        continue;
+                    const int a = arow[xx];
+                    if (a == 0)
+                        continue;
+                    blend_overlay_pixel(row + static_cast<size_t>(dx) * 4, 255, 255, 255, a);
+                }
+            }
+        }
+        x += g->advance;
+    }
+}
+
+void draw_overlay_rgba(Image& img, const Frame& f, const std::string& text, int base_px,
+                       int anchor, int margin, int pad_x, int pad_y, int radius, int alpha) {
+    if (text.empty() || !f.font)
+        return;
+    const double s = f.buf_scale;
+    const auto spx = [s](int v) { return static_cast<int>(std::lround(v * s)); };
+    const int fpx = std::max(1, spx(base_px));
+    const int margin_px = spx(margin);
+    const int padx = spx(pad_x);
+    const int pady = spx(pad_y);
+    const int max_text_w = std::max(1, img.w - 2 * (margin_px + padx));
+    const std::vector<std::string> lines = f.font->wrap(fpx, text, max_text_w);
+    if (lines.empty())
+        return;
+
+    int text_w = 0;
+    for (const auto& l : lines)
+        text_w = std::max(text_w, f.font->text_width(fpx, l));
+    const int line_h = f.font->line_height(fpx);
+
+    Rect bg;
+    bg.w = std::min(text_w + 2 * padx, img.w);
+    bg.h = std::min(static_cast<int>(lines.size()) * line_h + 2 * pady, img.h);
+    switch (anchor) {
+    case 1:
+        bg.x = (img.w - bg.w) / 2;
+        bg.y = (img.h - bg.h) / 2;
+        break;
+    case 2:
+        bg.x = margin_px;
+        bg.y = img.h - margin_px - bg.h;
+        break;
+    default:
+        bg.x = margin_px;
+        bg.y = margin_px;
+        break;
+    }
+
+    fill_rounded_rgba(img, bg, std::max(0, spx(radius)), alpha);
+    int y = bg.y + pady;
+    for (const auto& l : lines) {
+        draw_line_rgba(img, *f.font, fpx, bg.x + padx, y, l);
+        y += line_h;
+    }
+}
+
 } // namespace
+
+void render_overlays_rgba(const Frame& f, Image* out) {
+    if (!out || out->w <= 0 || out->h <= 0 ||
+        out->px.size() != static_cast<size_t>(out->w) * out->h * 4)
+        return;
+    std::fill(out->px.begin(), out->px.end(), 0);
+    if (!f.font)
+        return;
+    if (!f.meta.empty())
+        draw_overlay_rgba(*out, f, f.meta, 13, 0, 8, 6, 4, 4, 180);
+    if (!f.help.empty())
+        draw_overlay_rgba(*out, f, f.help, 15, 1, 20, 10, 8, 6, 200);
+    if (!f.status.empty())
+        draw_overlay_rgba(*out, f, f.status, 13, 2, 8, 6, 4, 4, 200);
+}
 
 void render_frame(const Frame& f, uint32_t* px) {
     if (f.buf_w <= 0 || f.buf_h <= 0)
