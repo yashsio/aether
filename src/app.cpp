@@ -820,7 +820,7 @@ void App::compose(uint32_t* px, int buf_w, int buf_h) {
     f.font = &mFont;
     f.log_w = mHost.width();
     f.log_h = mHost.height();
-    f.buf_scale = mHost.buffer_scale();
+    f.buf_scale = mHost.buffer_scale_exact();
     f.buf_w = buf_w;
     f.buf_h = buf_h;
     f.scale = mScale;

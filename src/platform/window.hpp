@@ -4,12 +4,16 @@
 #include "platform/events.hpp"
 #include "xdg-shell-protocol.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <set>
 #include <string>
 
 #include <wayland-client.h>
+
+struct wp_fractional_scale_v1;
+struct wp_viewport;
 
 namespace aether {
 
@@ -39,7 +43,12 @@ public:
     int wake_fd() const { return mWakeFd; }
     int width() const override { return mWidth; }
     int height() const override { return mHeight; }
-    int buffer_scale() const override { return mScale; }
+    int buffer_scale() const override {
+        return mFractional ? std::max(1, static_cast<int>((mFracScale + 60) / 120)) : mScale;
+    }
+    double buffer_scale_exact() const override {
+        return mFractional ? mFracScale / 120.0 : static_cast<double>(mScale);
+    }
 
     bool running() const { return mRunning; }
     bool dirty() const { return mDirty; }
@@ -70,6 +79,8 @@ private:
     static void handle_surface_preferred_transform(void* data, wl_surface* surface,
                                                    uint32_t transform);
     static void handle_frame_done(void* data, wl_callback* callback, uint32_t time);
+    static void handle_fractional_scale(void* data, wp_fractional_scale_v1* scale,
+                                        uint32_t scale_120ths);
 
     void recompute_scale();
 
@@ -90,10 +101,15 @@ private:
     std::set<wl_output*> mEnteredOutputs;
 
     ShmPool* mPool = nullptr;
+    wp_fractional_scale_v1* mFractionalScale = nullptr;
+    wp_viewport* mViewport = nullptr;
+    bool mFractional = false;
+    uint32_t mFracScale = 120; // 120ths of a logical pixel
     wl_callback* mFrameCallback = nullptr;
     bool mFrameReady = true; // no frame callback outstanding
     int mWakeFd = -1;
     bool mResizePending = false; // size changed since last commit
+
 };
 
 } // namespace aether

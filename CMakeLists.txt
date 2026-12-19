@@ -22,6 +22,9 @@ pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 set(XDG_SHELL_XML "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml")
 set(POINTER_GESTURES_XML
     "${WAYLAND_PROTOCOLS_DIR}/unstable/pointer-gestures/pointer-gestures-unstable-v1.xml")
+set(FRACTIONAL_SCALE_XML
+    "${WAYLAND_PROTOCOLS_DIR}/staging/fractional-scale/fractional-scale-v1.xml")
+set(VIEWPORTER_XML "${WAYLAND_PROTOCOLS_DIR}/stable/viewporter/viewporter.xml")
 
 set(GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${GEN_DIR}")
@@ -45,6 +48,27 @@ add_custom_command(
     COMMAND ${WAYLAND_SCANNER} private-code "${POINTER_GESTURES_XML}"
             "${GEN_DIR}/pointer-gestures-unstable-v1-protocol.c"
     DEPENDS "${POINTER_GESTURES_XML}" VERBATIM)
+
+add_custom_command(
+    OUTPUT "${GEN_DIR}/fractional-scale-v1-client-protocol.h"
+    COMMAND ${WAYLAND_SCANNER} client-header "${FRACTIONAL_SCALE_XML}"
+            "${GEN_DIR}/fractional-scale-v1-client-protocol.h"
+    DEPENDS "${FRACTIONAL_SCALE_XML}" VERBATIM)
+add_custom_command(
+    OUTPUT "${GEN_DIR}/fractional-scale-v1-protocol.c"
+    COMMAND ${WAYLAND_SCANNER} private-code "${FRACTIONAL_SCALE_XML}"
+            "${GEN_DIR}/fractional-scale-v1-protocol.c"
+    DEPENDS "${FRACTIONAL_SCALE_XML}" VERBATIM)
+add_custom_command(
+    OUTPUT "${GEN_DIR}/viewporter-client-protocol.h"
+    COMMAND ${WAYLAND_SCANNER} client-header "${VIEWPORTER_XML}"
+            "${GEN_DIR}/viewporter-client-protocol.h"
+    DEPENDS "${VIEWPORTER_XML}" VERBATIM)
+add_custom_command(
+    OUTPUT "${GEN_DIR}/viewporter-protocol.c"
+    COMMAND ${WAYLAND_SCANNER} private-code "${VIEWPORTER_XML}"
+            "${GEN_DIR}/viewporter-protocol.c"
+    DEPENDS "${VIEWPORTER_XML}" VERBATIM)
 
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/assets/font-subset.ttf" FONT_HEX HEX)
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," FONT_BYTES "${FONT_HEX}")
@@ -108,7 +132,11 @@ add_executable(aether
     "${GEN_DIR}/xdg-shell-protocol.c"
     "${GEN_DIR}/xdg-shell-protocol.h"
     "${GEN_DIR}/pointer-gestures-unstable-v1-protocol.c"
-    "${GEN_DIR}/pointer-gestures-unstable-v1-client-protocol.h")
+    "${GEN_DIR}/pointer-gestures-unstable-v1-client-protocol.h"
+    "${GEN_DIR}/fractional-scale-v1-protocol.c"
+    "${GEN_DIR}/fractional-scale-v1-client-protocol.h"
+    "${GEN_DIR}/viewporter-protocol.c"
+    "${GEN_DIR}/viewporter-client-protocol.h")
 target_include_directories(aether PRIVATE src "${GEN_DIR}" third_party third_party/stb)
 target_link_libraries(aether PRIVATE aether_core PkgConfig::WAYLAND PkgConfig::WAYLAND_CURSOR
                                       PkgConfig::XKBCOMMON)

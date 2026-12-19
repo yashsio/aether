@@ -10,7 +10,8 @@
 namespace aether {
 
 // Everything needed to compose one frame, in logical pixels except
-// buf_w/buf_h which are physical buffer pixels (logical * buf_scale).
+// buf_w/buf_h which are physical buffer pixels (logical * buf_scale,
+// where buf_scale may be fractional for fractional-scale displays).
 struct Frame {
     // Full-resolution display image (straight 8-bit RGBA), may be null.
     const Image* base = nullptr;
@@ -19,7 +20,7 @@ struct Frame {
     const Font* font = nullptr;
 
     int log_w = 0, log_h = 0;
-    int buf_scale = 1;
+    double buf_scale = 1.0;
     int buf_w = 0, buf_h = 0;
 
     double scale = 1.0;

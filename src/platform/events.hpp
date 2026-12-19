@@ -73,6 +73,8 @@ struct Host {
     virtual int width() const = 0;  // logical
     virtual int height() const = 0; // logical
     virtual int buffer_scale() const = 0;
+    // Exact (possibly fractional) buffer scale; defaults to the integer one.
+    virtual double buffer_scale_exact() const { return buffer_scale(); }
     // Thread-safe wakeup for background work; default no-op (tests poll).
     virtual void wake() {}
     virtual ~Host() = default;

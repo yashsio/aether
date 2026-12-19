@@ -22,7 +22,7 @@ Bounds image_bounds(const Frame& f) {
     Bounds b;
     if (!f.base || f.base->empty())
         return b;
-    const double s = static_cast<double>(f.buf_scale);
+    const double s = f.buf_scale;
     b.tx = f.offx * s;
     b.ty = f.offy * s;
     b.tw = f.base->w * f.scale * s;
@@ -361,9 +361,13 @@ void draw_overlay(const Frame& f, uint32_t* px, const std::string& text, int bas
                   int anchor, int margin, int pad_x, int pad_y, int radius, int alpha) {
     if (text.empty() || !f.font || f.buf_w <= 0 || f.buf_h <= 0)
         return;
-    const int s = f.buf_scale;
-    const int fpx = base_px * s;
-    const int max_text_w = std::max(1, f.buf_w - 2 * (margin * s + pad_x * s));
+    const double s = f.buf_scale;
+    const auto spx = [s](int v) { return static_cast<int>(std::lround(v * s)); };
+    const int fpx = std::max(1, spx(base_px));
+    const int margin_px = spx(margin);
+    const int padx = spx(pad_x);
+    const int pady = spx(pad_y);
+    const int max_text_w = std::max(1, f.buf_w - 2 * (margin_px + padx));
     const std::vector<std::string> lines = f.font->wrap(fpx, text, max_text_w);
     if (lines.empty())
         return;
@@ -374,27 +378,27 @@ void draw_overlay(const Frame& f, uint32_t* px, const std::string& text, int bas
     const int line_h = f.font->line_height(fpx);
 
     Rect bg;
-    bg.w = std::min(text_w + 2 * pad_x * s, f.buf_w);
-    bg.h = std::min(static_cast<int>(lines.size()) * line_h + 2 * pad_y * s, f.buf_h);
+    bg.w = std::min(text_w + 2 * padx, f.buf_w);
+    bg.h = std::min(static_cast<int>(lines.size()) * line_h + 2 * pady, f.buf_h);
     switch (anchor) {
     case 1: // centered
         bg.x = (f.buf_w - bg.w) / 2;
         bg.y = (f.buf_h - bg.h) / 2;
         break;
     case 2: // bottom-left
-        bg.x = margin * s;
-        bg.y = f.buf_h - margin * s - bg.h;
+        bg.x = margin_px;
+        bg.y = f.buf_h - margin_px - bg.h;
         break;
     default: // top-left
-        bg.x = margin * s;
-        bg.y = margin * s;
+        bg.x = margin_px;
+        bg.y = margin_px;
         break;
     }
 
-    fill_rounded(px, f.buf_w, f.buf_h, bg, radius * s, alpha);
-    int y = bg.y + pad_y * s;
+    fill_rounded(px, f.buf_w, f.buf_h, bg, std::max(0, spx(radius)), alpha);
+    int y = bg.y + pady;
     for (const auto& l : lines) {
-        draw_line(px, f.buf_w, f.buf_h, *f.font, fpx, bg.x + pad_x * s, y, l);
+        draw_line(px, f.buf_w, f.buf_h, *f.font, fpx, bg.x + padx, y, l);
         y += line_h;
     }
 }

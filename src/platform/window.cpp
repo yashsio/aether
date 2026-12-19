@@ -2,6 +2,8 @@
 
 #include "platform/connection.hpp"
 #include "platform/shm_pool.hpp"
+#include "fractional-scale-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
 #include "xdg-shell-protocol.h"
 
 #include <sys/eventfd.h>
@@ -35,6 +37,19 @@ Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) 
     };
     wl_surface_add_listener(mSurface, &surface_listener, this);
 
+    if (conn.fractional_scale_manager() && conn.viewporter()) {
+        mFractionalScale = wp_fractional_scale_manager_v1_get_fractional_scale(
+            conn.fractional_scale_manager(), mSurface);
+        static const wp_fractional_scale_v1_listener fractional_listener = {
+            handle_fractional_scale,
+        };
+        if (mFractionalScale) {
+            wp_fractional_scale_v1_add_listener(mFractionalScale, &fractional_listener, this);
+            mViewport = wp_viewporter_get_viewport(conn.viewporter(), mSurface);
+            mFractional = mViewport != nullptr;
+        }
+    }
+
     mXdgSurface = xdg_wm_base_get_xdg_surface(conn.wm_base(), mSurface);
     static const xdg_surface_listener xdg_listener = {handle_xdg_surface_configure};
     xdg_surface_add_listener(mXdgSurface, &xdg_listener, this);
@@ -54,6 +69,10 @@ Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) 
 }
 
 Window::~Window() {
+    if (mViewport)
+        wp_viewport_destroy(mViewport);
+    if (mFractionalScale)
+        wp_fractional_scale_v1_destroy(mFractionalScale);
     if (mFrameCallback)
         wl_callback_destroy(mFrameCallback);
     if (mWakeFd >= 0)
@@ -100,8 +119,9 @@ bool Window::render(const std::function<void(uint32_t*, int, int)>& compose) {
     // so animation/input redraws never outrun the display refresh.
     if (!mFrameReady)
         return false;
-    const int bw = mWidth * mScale;
-    const int bh = mHeight * mScale;
+    const double exact = buffer_scale_exact();
+    const int bw = std::max(1, static_cast<int>(std::ceil(mWidth * exact - 1e-6)));
+    const int bh = std::max(1, static_cast<int>(std::ceil(mHeight * exact - 1e-6)));
 
     ShmPool::Slot* slot = mPool->acquire(bw, bh, [this]() -> bool {
         // Block until the compositor releases a buffer (or we die).
@@ -116,7 +136,12 @@ bool Window::render(const std::function<void(uint32_t*, int, int)>& compose) {
 
     compose(slot->data, slot->w, slot->h);
 
-    wl_surface_set_buffer_scale(mSurface, mScale);
+    if (mFractional) {
+        wl_surface_set_buffer_scale(mSurface, 1);
+        wp_viewport_set_destination(mViewport, mWidth, mHeight);
+    } else {
+        wl_surface_set_buffer_scale(mSurface, mScale);
+    }
     wl_surface_attach(mSurface, slot->buffer, 0, 0);
     if (mConn.compositor_version() >= 4)
         wl_surface_damage_buffer(mSurface, 0, 0, slot->w, slot->h);
@@ -210,11 +235,21 @@ void Window::handle_surface_preferred_scale(void* data, wl_surface*, int32_t sca
     scale = std::max(1, scale);
     if (scale != self->mScale) {
         self->mScale = scale;
+        self->mFracScale = static_cast<uint32_t>(scale) * 120;
         self->mDirty = true;
     }
 }
 
 void Window::handle_surface_preferred_transform(void*, wl_surface*, uint32_t) {}
+
+void Window::handle_fractional_scale(void* data, wp_fractional_scale_v1*,
+                                     uint32_t scale_120ths) {
+    auto* self = static_cast<Window*>(data);
+    if (!self->mFractional || scale_120ths == 0 || scale_120ths == self->mFracScale)
+        return;
+    self->mFracScale = scale_120ths;
+    self->mDirty = true;
+}
 
 void Window::recompute_scale() {
     int scale = 1;
@@ -222,6 +257,8 @@ void Window::recompute_scale() {
         scale = std::max(scale, mConn.output_scale(out));
     if (scale != mScale) {
         mScale = scale;
+        if (mFractional)
+            mFracScale = static_cast<uint32_t>(scale) * 120;
         mDirty = true;
     }
 }
