@@ -2,81 +2,266 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 namespace aether {
 
 namespace {
 
-// Port of the Qt version's mipLevel().
-int mip_index(const std::vector<Image>& levels, double target_scale) {
-    if (target_scale >= 1.0)
-        return 0;
-    const int max_level = static_cast<int>(levels.size()) - 1;
-    const int index = static_cast<int>(std::floor(-std::log2(target_scale)));
-    return std::clamp(index, 0, max_level);
+struct Bounds {
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    double tx = 0.0, ty = 0.0, tw = 0.0, th = 0.0;
+    bool valid() const { return x1 > x0 && y1 > y0; }
+};
+
+Bounds image_bounds(const Frame& f) {
+    Bounds b;
+    if (!f.base || f.base->empty())
+        return b;
+    const double s = static_cast<double>(f.buf_scale);
+    b.tx = f.offx * s;
+    b.ty = f.offy * s;
+    b.tw = f.base->w * f.scale * s;
+    b.th = f.base->h * f.scale * s;
+    if (!(b.tw > 0.0) || !(b.th > 0.0))
+        return b;
+    b.x0 = std::max(0, static_cast<int>(b.tx));
+    b.x1 = std::min(f.buf_w, static_cast<int>(std::ceil(b.tx + b.tw)));
+    b.y0 = std::max(0, static_cast<int>(b.ty));
+    b.y1 = std::min(f.buf_h, static_cast<int>(std::ceil(b.ty + b.th)));
+    return b;
 }
 
-void draw_image(const Frame& f, uint32_t* px) {
-    if (!f.mips || f.mips->empty())
+// Select the source level for the current magnification. Level 0 is the full
+// resolution straight-alpha image; levels 1.. are premultiplied mips.
+void draw_image(const Frame& f, uint32_t* px, const Bounds& b) {
+    if (!f.base || !b.valid())
         return;
-    const std::vector<Image>& levels = *f.mips;
-    const Image& lvl = levels[mip_index(levels, f.scale)];
+    const double eff = f.scale * f.buf_scale; // source pixels per destination pixel
+    int idx = 0;
+    if (eff < 1.0 && eff > 0.0) {
+        // Pick the smallest mip that still covers the target resolution:
+        // sampling it magnifies by <=2x, which keeps the filter in a
+        // cache-friendly source range and avoids minification aliasing.
+        idx = static_cast<int>(std::ceil(-std::log2(eff) - 1e-9));
+    }
+    const int max_level = f.mips ? static_cast<int>(f.mips->size()) : 0;
+    idx = std::clamp(idx, 0, max_level);
+    const bool premultiplied = idx > 0;
+    const Image& lvl = premultiplied ? (*f.mips)[idx - 1] : *f.base;
 
-    const double s = static_cast<double>(f.buf_scale);
-    const double tx = f.offx * s;
-    const double ty = f.offy * s;
-    const double tw = levels.front().w * f.scale * s;
-    const double th = levels.front().h * f.scale * s;
-    if (!(tw > 0.0) || !(th > 0.0))
-        return;
+    const double du = lvl.w / b.tw; // source pixels per destination pixel
+    const double dv = lvl.h / b.th;
+    const int dest_w = b.x1 - b.x0;
 
-    const int x0 = std::max(0, static_cast<int>(tx));
-    const int x1 = std::min(f.buf_w, static_cast<int>(std::ceil(tx + tw)));
-    const int y0 = std::max(0, static_cast<int>(ty));
-    const int y1 = std::min(f.buf_h, static_cast<int>(std::ceil(ty + th)));
-    if (x1 <= x0 || y1 <= y0)
-        return;
-
-    const double du = lvl.w / tw; // source pixels per destination pixel
-    const double dv = lvl.h / th;
-    const double max_u = lvl.w - 1;
-    const double max_v = lvl.h - 1;
-
-    for (int y = y0; y < y1; ++y) {
-        double v = (y + 0.5 - ty) * dv - 0.5;
-        v = std::clamp(v, 0.0, max_v);
-        const int vy0 = static_cast<int>(v);
-        const int vy1 = std::min(vy0 + 1, lvl.h - 1);
-        const double fy = v - vy0;
-        const uint8_t* r0 = lvl.row(vy0);
-        const uint8_t* r1 = lvl.row(vy1);
-        uint32_t* o = px + static_cast<size_t>(y) * f.buf_w;
-
-        double u = (x0 + 0.5 - tx) * du - 0.5;
-        for (int x = x0; x < x1; ++x, u += du) {
-            const double uc = std::clamp(u, 0.0, max_u);
-            const int ux0 = static_cast<int>(uc);
-            const int ux1 = std::min(ux0 + 1, lvl.w - 1);
-            const double fx = uc - ux0;
-
-            const uint8_t* p00 = r0 + static_cast<size_t>(ux0) * 4;
-            const uint8_t* p01 = r0 + static_cast<size_t>(ux1) * 4;
-            const uint8_t* p10 = r1 + static_cast<size_t>(ux0) * 4;
-            const uint8_t* p11 = r1 + static_cast<size_t>(ux1) * 4;
-
-            int out[4];
-            for (int c = 0; c < 4; ++c) {
-                const double top = p00[c] + (p01[c] - p00[c]) * fx;
-                const double bot = p10[c] + (p11[c] - p10[c]) * fx;
-                out[c] = static_cast<int>(top + (bot - top) * fy + 0.5);
+    // Exact 1:1 integer-aligned copy: skip filtering entirely.
+    if (du == 1.0 && dv == 1.0 && b.tx == std::floor(b.tx) &&
+        b.ty == std::floor(b.ty)) {
+        const int tx = static_cast<int>(b.tx);
+        const int ty = static_cast<int>(b.ty);
+        for (int y = b.y0; y < b.y1; ++y) {
+            const int sy = std::clamp(y - ty, 0, lvl.h - 1);
+            const uint8_t* row = lvl.row(sy);
+            uint32_t* o = px + static_cast<size_t>(y) * f.buf_w;
+            for (int x = b.x0; x < b.x1; ++x) {
+                const int sx = std::clamp(x - tx, 0, lvl.w - 1);
+                const uint8_t* p = row + static_cast<size_t>(sx) * 4;
+                uint32_t r = p[0], g = p[1], bl = p[2];
+                if (!premultiplied) {
+                    const uint32_t a = p[3];
+                    if (a != 255) {
+                        r = (r * a + 127) / 255;
+                        g = (g * a + 127) / 255;
+                        bl = (bl * a + 127) / 255;
+                    }
+                }
+                o[x] = 0xFF000000u | (r << 16) | (g << 8) | bl;
             }
-            // Straight alpha over the black backdrop, XRGB output.
-            const int a = out[3];
-            const int r = out[0] * a / 255;
-            const int g = out[1] * a / 255;
-            const int b = out[2] * a / 255;
-            o[x] = 0xFF000000u | (static_cast<uint32_t>(r) << 16) |
-                   (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+        }
+        return;
+    }
+
+    // Precompute horizontal taps once per frame, then resample each needed
+    // source row horizontally once into planar 8-bit rows and reuse them
+    // across scanlines. Vertical blending reads two pre-interpolated rows
+    // and is vectorised (SSE2) for the common 8-pixel chunks. Both stages
+    // use 7-bit fractional weights so products fit in signed 16-bit lanes.
+    struct Tap {
+        int x0, x1;
+        uint32_t fx;
+    };
+    struct RowCache {
+        int row = -1;
+        std::vector<uint8_t> data; // 4 planes of dest_w bytes: R,G,B,A
+    };
+    thread_local std::vector<Tap> taps;
+    thread_local RowCache cache[2];
+    taps.resize(static_cast<size_t>(dest_w));
+    const double max_u = lvl.w - 1;
+    for (int i = 0; i < dest_w; ++i) {
+        double u = (b.x0 + i + 0.5 - b.tx) * du - 0.5;
+        u = std::clamp(u, 0.0, max_u);
+        int ux0 = static_cast<int>(u);
+        if (ux0 >= lvl.w)
+            ux0 = lvl.w - 1;
+        uint32_t fx = static_cast<uint32_t>((u - ux0) * 128.0 + 0.5);
+        if (fx > 128)
+            fx = 128;
+        taps[static_cast<size_t>(i)] = {ux0, std::min(ux0 + 1, lvl.w - 1), fx};
+    }
+    const size_t plane = static_cast<size_t>(dest_w);
+    const size_t row_bytes = plane * 4;
+    for (RowCache& c : cache) {
+        if (c.data.size() < row_bytes)
+            c.data.resize(row_bytes);
+        c.row = -1;
+    }
+    int lru = 0;
+    const auto get_row = [&](int r) -> const uint8_t* {
+        for (int i = 0; i < 2; ++i) {
+            if (cache[i].row == r) {
+                lru = 1 - i;
+                return cache[i].data.data();
+            }
+        }
+        const int slot = lru;
+        lru = 1 - slot;
+        RowCache& c = cache[slot];
+        c.row = r;
+        const uint8_t* src = lvl.row(r);
+        uint8_t* dr = c.data.data();
+        uint8_t* dg = dr + plane;
+        uint8_t* db = dg + plane;
+        uint8_t* da = db + plane;
+        int i = 0;
+#if defined(__SSE2__)
+        {
+            const __m128i zero = _mm_setzero_si128();
+            const __m128i round = _mm_set1_epi16(64);
+            for (; i < dest_w; ++i) {
+                const Tap& t = taps[static_cast<size_t>(i)];
+                const uint8_t* p0 = src + static_cast<size_t>(t.x0) * 4;
+                const uint8_t* p1 = src + static_cast<size_t>(t.x1) * 4;
+                uint32_t q0, q1;
+                std::memcpy(&q0, p0, 4);
+                std::memcpy(&q1, p1, 4);
+                const __m128i v0 =
+                    _mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int>(q0)), zero);
+                const __m128i v1 =
+                    _mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int>(q1)), zero);
+                const __m128i w0 = _mm_set1_epi16(static_cast<short>(128 - t.fx));
+                const __m128i w1 = _mm_set1_epi16(static_cast<short>(t.fx));
+                __m128i m = _mm_add_epi16(_mm_mullo_epi16(v0, w0), _mm_mullo_epi16(v1, w1));
+                m = _mm_srli_epi16(_mm_add_epi16(m, round), 7);
+                const uint32_t v = static_cast<uint32_t>(
+                    _mm_cvtsi128_si32(_mm_packus_epi16(m, m)));
+                dr[i] = static_cast<uint8_t>(v);
+                dg[i] = static_cast<uint8_t>(v >> 8);
+                db[i] = static_cast<uint8_t>(v >> 16);
+                da[i] = static_cast<uint8_t>(v >> 24);
+            }
+        }
+#endif
+        for (; i < dest_w; ++i) {
+            const Tap& t = taps[static_cast<size_t>(i)];
+            const uint32_t fx0 = 128 - t.fx;
+            const uint8_t* p0 = src + static_cast<size_t>(t.x0) * 4;
+            const uint8_t* p1 = src + static_cast<size_t>(t.x1) * 4;
+            dr[i] = static_cast<uint8_t>((p0[0] * fx0 + p1[0] * t.fx + 64) >> 7);
+            dg[i] = static_cast<uint8_t>((p0[1] * fx0 + p1[1] * t.fx + 64) >> 7);
+            db[i] = static_cast<uint8_t>((p0[2] * fx0 + p1[2] * t.fx + 64) >> 7);
+            da[i] = static_cast<uint8_t>((p0[3] * fx0 + p1[3] * t.fx + 64) >> 7);
+        }
+        return c.data.data();
+    };
+
+    const double max_v = lvl.h - 1;
+    const uint32_t kBlack = 0xFF000000u;
+    for (int y = b.y0; y < b.y1; ++y) {
+        double v = (y + 0.5 - b.ty) * dv - 0.5;
+        v = std::clamp(v, 0.0, max_v);
+        int vy0 = static_cast<int>(v);
+        if (vy0 >= lvl.h)
+            vy0 = lvl.h - 1;
+        const int vy1 = std::min(vy0 + 1, lvl.h - 1);
+        uint32_t fy = static_cast<uint32_t>((v - vy0) * 128.0 + 0.5);
+        if (fy > 128)
+            fy = 128;
+        const uint32_t fy0 = 128 - fy;
+        const uint8_t* h0 = get_row(vy0);
+        const uint8_t* h1 = get_row(vy1);
+        uint32_t* o = px + static_cast<size_t>(y) * f.buf_w + b.x0;
+        const uint8_t* r0 = h0;
+        const uint8_t* g0 = h0 + plane;
+        const uint8_t* bl0 = g0 + plane;
+        const uint8_t* a0 = bl0 + plane;
+        const uint8_t* r1 = h1;
+        const uint8_t* g1 = h1 + plane;
+        const uint8_t* bl1 = g1 + plane;
+        const uint8_t* a1 = bl1 + plane;
+
+        int i = 0;
+#if defined(__SSE2__)
+        {
+            const __m128i zero = _mm_setzero_si128();
+            const __m128i w0 = _mm_set1_epi16(static_cast<short>(fy0));
+            const __m128i w1 = _mm_set1_epi16(static_cast<short>(fy));
+            const __m128i round = _mm_set1_epi16(64);
+            const __m128i ff = _mm_set1_epi8(static_cast<char>(0xFF));
+            for (; i + 8 <= dest_w; i += 8) {
+                const auto blend = [&](const uint8_t* x, const uint8_t* yv) -> __m128i {
+                    const __m128i vx = _mm_unpacklo_epi8(
+                        _mm_loadl_epi64(reinterpret_cast<const __m128i*>(x + i)), zero);
+                    const __m128i vy = _mm_unpacklo_epi8(
+                        _mm_loadl_epi64(reinterpret_cast<const __m128i*>(yv + i)), zero);
+                    __m128i m = _mm_mullo_epi16(vx, w0);
+                    m = _mm_add_epi16(m, _mm_mullo_epi16(vy, w1));
+                    m = _mm_add_epi16(m, round);
+                    return _mm_srli_epi16(m, 7);
+                };
+                __m128i rv = blend(r0, r1);
+                __m128i gv = blend(g0, g1);
+                __m128i bv = blend(bl0, bl1);
+                if (!premultiplied) {
+                    const __m128i av = blend(a0, a1);
+                    const auto mul_alpha = [&](__m128i c) -> __m128i {
+                        // c * a / 255 (rounded) for c, a in 0..255.
+                        __m128i m = _mm_mullo_epi16(c, av);
+                        m = _mm_add_epi16(m, _mm_set1_epi16(128));
+                        m = _mm_add_epi16(m, _mm_srli_epi16(m, 8));
+                        return _mm_srli_epi16(m, 8);
+                    };
+                    rv = mul_alpha(rv);
+                    gv = mul_alpha(gv);
+                    bv = mul_alpha(bv);
+                }
+                const __m128i r8 = _mm_packus_epi16(rv, rv);
+                const __m128i g8 = _mm_packus_epi16(gv, gv);
+                const __m128i b8 = _mm_packus_epi16(bv, bv);
+                const __m128i bg = _mm_unpacklo_epi8(b8, g8);
+                const __m128i ra = _mm_unpacklo_epi8(r8, ff);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(o + i),
+                                 _mm_unpacklo_epi16(bg, ra));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(o + i + 4),
+                                 _mm_unpackhi_epi16(bg, ra));
+            }
+        }
+#endif
+        for (; i < dest_w; ++i) {
+            uint32_t r = (r0[i] * fy0 + r1[i] * fy + 64) >> 7;
+            uint32_t g = (g0[i] * fy0 + g1[i] * fy + 64) >> 7;
+            uint32_t bl = (bl0[i] * fy0 + bl1[i] * fy + 64) >> 7;
+            if (!premultiplied) {
+                const uint32_t al = (a0[i] * fy0 + a1[i] * fy + 64) >> 7;
+                r = (r * al + 127) / 255;
+                g = (g * al + 127) / 255;
+                bl = (bl * al + 127) / 255;
+            }
+            o[i] = kBlack | (r << 16) | (g << 8) | bl;
         }
     }
 }
@@ -217,10 +402,17 @@ void draw_overlay(const Frame& f, uint32_t* px, const std::string& text, int bas
 } // namespace
 
 void render_frame(const Frame& f, uint32_t* px) {
-    const size_t n = static_cast<size_t>(f.buf_w) * f.buf_h;
-    std::fill(px, px + n, 0xFF000000u);
+    if (f.buf_w <= 0 || f.buf_h <= 0)
+        return;
+    const Bounds b = image_bounds(f);
+    const bool covers = b.valid() && b.x0 == 0 && b.y0 == 0 && b.x1 == f.buf_w &&
+                        b.y1 == f.buf_h;
+    if (!covers) {
+        const size_t n = static_cast<size_t>(f.buf_w) * f.buf_h;
+        std::fill(px, px + n, 0xFF000000u);
+    }
 
-    draw_image(f, px);
+    draw_image(f, px, b);
 
     if (!f.meta.empty())
         draw_overlay(f, px, f.meta, 13, 0, 8, 6, 4, 4, 180);

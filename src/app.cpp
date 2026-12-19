@@ -63,11 +63,24 @@ App::App(Host& host) : mHost(host) {
 
 // --- state helpers (ports of the Qt view math) -----------------------------
 
+const Image& App::source_image() const {
+    if (!mAnimFrames.empty() && mAnimIndex < mAnimFrames.size())
+        return mAnimFrames[mAnimIndex].img;
+    return mBase;
+}
+
+const Image& App::display_image() const {
+    if (mRotation != 0 && !mRotated.empty())
+        return mRotated;
+    return source_image();
+}
+
 void App::fit_now() {
-    if (mMips.empty())
+    const Image& disp = display_image();
+    if (disp.empty())
         return;
-    const double sw = static_cast<double>(mHost.width()) / mMips.front().w;
-    const double sh = static_cast<double>(mHost.height()) / mMips.front().h;
+    const double sw = static_cast<double>(mHost.width()) / disp.w;
+    const double sh = static_cast<double>(mHost.height()) / disp.h;
     mScale = std::min(sw, sh);
     center_image();
     mFitMode = true;
@@ -89,17 +102,19 @@ void App::toggle_fit() {
 }
 
 void App::center_image() {
-    if (mMips.empty())
+    const Image& disp = display_image();
+    if (disp.empty())
         return;
-    mOffX = (mHost.width() - mMips.front().w * mScale) / 2.0;
-    mOffY = (mHost.height() - mMips.front().h * mScale) / 2.0;
+    mOffX = (mHost.width() - disp.w * mScale) / 2.0;
+    mOffY = (mHost.height() - disp.h * mScale) / 2.0;
 }
 
 void App::clamp_offsets() {
-    if (mMips.empty())
+    const Image& disp = display_image();
+    if (disp.empty())
         return;
-    const double sw = mMips.front().w * mScale;
-    const double sh = mMips.front().h * mScale;
+    const double sw = disp.w * mScale;
+    const double sh = disp.h * mScale;
     // Image larger than the window: it must cover the viewport, so the
     // offset (top-left corner) ranges over [size - scaled, 0].
     // Image smaller than the window: it must stay fully visible, so the
@@ -113,15 +128,16 @@ void App::clamp_offsets() {
 }
 
 void App::zoom_to(double next) {
-    if (mMips.empty())
+    const Image& disp = display_image();
+    if (disp.empty())
         return;
     next = std::clamp(next, MIN_SCALE, MAX_SCALE);
     // Anchor on the image's own center so the subject stays put on screen
     // while zooming from keybinds / the wheel, regardless of prior panning.
     // If the image fits after the zoom it is centered exactly; if it
     // overflows, clamp_offsets keeps the centered position within bounds.
-    const double img_cx = mMips.front().w / 2.0;
-    const double img_cy = mMips.front().h / 2.0;
+    const double img_cx = disp.w / 2.0;
+    const double img_cy = disp.h / 2.0;
     const double cx = mHost.width() / 2.0;
     const double cy = mHost.height() / 2.0;
     mOffX = cx - img_cx * next;
@@ -196,7 +212,6 @@ void App::advance_animation() {
         return;
     mAnimIndex = (mAnimIndex + 1) % mAnimFrames.size();
     const AnimationFrame& f = mAnimFrames[mAnimIndex];
-    mBase = f.img;
     mAnimNextMs = now_ms() + f.delay_ms;
     rebuild_display();
     // Fit may change if a frame has different size; re-fit in fit mode.
@@ -207,14 +222,17 @@ void App::advance_animation() {
 }
 
 void App::rebuild_display() {
-    if (mBase.empty())
+    mMips.clear();
+    mRotated = Image{};
+    const Image& src = source_image();
+    if (src.empty())
         return;
     if (mRotation == 0) {
-        mMips = build_mips(mBase);
+        mMips = build_mip_levels(src);
         return;
     }
-    Image rotated = rotate_quarters(mBase, mRotation / 90);
-    mMips = build_mips(rotated);
+    mRotated = rotate_quarters(src, mRotation / 90);
+    mMips = build_mip_levels(mRotated);
 }
 
 bool App::load_file(const std::string& path, bool rebuild_directory) {
@@ -222,11 +240,16 @@ bool App::load_file(const std::string& path, bool rebuild_directory) {
     std::string err;
     if (!read_file(path, &bytes, &err)) {
         mAnimFrames.clear();
+        mAnimFrames.shrink_to_fit();
+        mBase = Image{};
+        mRotated = Image{};
+        mMips.clear();
         mAnimIndex = 0;
         mAnimNextMs = -1;
         mHost.set_title("aether");
         set_status("Failed to load \"" + filename_of(path) + "\"" +
                    (err.empty() ? "" : ": " + err));
+        mHost.invalidate();
         return false;
     }
 
@@ -237,7 +260,10 @@ bool App::load_file(const std::string& path, bool rebuild_directory) {
     try {
         if (is_gif && decode_gif_frames(bytes.data(), bytes.size(), &frames, &err) &&
             !frames.empty()) {
-            img = frames[0].img;
+            if (frames.size() == 1)
+                img = std::move(frames[0].img);
+            else
+                img = frames[0].img;
             ok = true;
         } else {
             frames.clear();
@@ -251,11 +277,16 @@ bool App::load_file(const std::string& path, bool rebuild_directory) {
 
     if (!ok || img.empty()) {
         mAnimFrames.clear();
+        mAnimFrames.shrink_to_fit();
+        mBase = Image{};
+        mRotated = Image{};
+        mMips.clear();
         mAnimIndex = 0;
         mAnimNextMs = -1;
         mHost.set_title("aether");
         set_status("Failed to load \"" + filename_of(path) + "\"" +
                    (err.empty() ? "" : ": " + err));
+        mHost.invalidate();
         return false;
     }
 
@@ -269,12 +300,14 @@ bool App::load_file(const std::string& path, bool rebuild_directory) {
     }
 
     mAnimIndex = 0;
+    mRotated = Image{};
     if (frames.size() > 1) {
         mAnimFrames = std::move(frames);
-        mBase = mAnimFrames[0].img;
+        mBase = Image{};
         mAnimNextMs = now_ms() + mAnimFrames[0].delay_ms;
     } else {
         mAnimFrames.clear();
+        mAnimFrames.shrink_to_fit();
         mAnimNextMs = -1;
         mBase = std::move(img);
     }
@@ -315,6 +348,7 @@ void App::delete_current() {
     if (mFiles.empty()) {
         mMips.clear();
         mBase = Image{};
+        mRotated = Image{};
         mAnimFrames.clear();
         mAnimIndex = 0;
         mAnimNextMs = -1;
@@ -427,7 +461,7 @@ void App::on_pointer_release(uint32_t) {
 }
 
 void App::on_scroll(bool ctrl, bool pixel, double dx, double dy) {
-    if (mMips.empty())
+    if (display_image().empty())
         return;
     if (ctrl) {
         const double dominant = std::fabs(dy) >= std::fabs(dx) ? dy : dx;
@@ -523,7 +557,7 @@ void App::on_paths_dropped(const std::vector<std::string>& paths) {
 }
 
 void App::on_pinch_begin(double, double) {
-    if (mMips.empty())
+    if (display_image().empty())
         return;
     // The begin event carries no focal position. Defer anchoring to the
     // first update, which does carry the absolute gesture center.
@@ -532,7 +566,7 @@ void App::on_pinch_begin(double, double) {
 }
 
 void App::on_pinch_update(double focal_x, double focal_y, double scale) {
-    if (!mPinchActive || mMips.empty())
+    if (!mPinchActive || display_image().empty())
         return;
     if (!mPinchAnchored) {
         // Anchor the image point under the first reported focal position.
@@ -586,17 +620,17 @@ std::string App::meta_text() const {
     const auto size = fs::file_size(path, ec);
     if (!ec)
         text += "Size: " + std::to_string(size) + " bytes\n";
-    if (!mBase.empty())
-        text += "Resolution: " + std::to_string(mBase.w) + " x " + std::to_string(mBase.h) + "\n";
-    else if (!mMips.empty())
-        text += "Resolution: " + std::to_string(mMips.front().w) + " x " +
-                std::to_string(mMips.front().h) + "\n";
+    const Image& src = source_image();
+    if (!src.empty())
+        text += "Resolution: " + std::to_string(src.w) + " x " + std::to_string(src.h) + "\n";
     text += "Modified: " + modified_iso(path) + "\n";
     return text;
 }
 
 void App::compose(uint32_t* px, int buf_w, int buf_h) {
     Frame f;
+    const Image& disp = display_image();
+    f.base = disp.empty() ? nullptr : &disp;
     f.mips = mMips.empty() ? nullptr : &mMips;
     f.font = &mFont;
     f.log_w = mHost.width();

@@ -26,6 +26,7 @@ public:
     // Compose one frame into `px` (ARGB8888, buf_w * buf_h).
     void compose(uint32_t* px, int buf_w, int buf_h);
 
+
     // Events interface
     void on_configure(int w, int h) override;
     void on_close() override;
@@ -71,11 +72,16 @@ private:
     static std::string help_text();
     std::string current_path() const;
     std::string base_title() const;
+    const Image& source_image() const;
+    const Image& display_image() const;
 
     Host& mHost;
 
+    // Premultiplied downsampled levels of the displayed image (below full
+    // res). The full-res image is either mBase/mAnimFrames or mRotated.
     std::vector<Image> mMips;
-    Image mBase; // original (pre-rotation) pixels
+    Image mBase;    // still image, original (pre-rotation) pixels
+    Image mRotated; // rotated copy while mRotation != 0
     // Animated GIF: all frames + timing. Empty for stills.
     std::vector<AnimationFrame> mAnimFrames;
     size_t mAnimIndex = 0;

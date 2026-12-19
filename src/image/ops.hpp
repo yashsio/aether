@@ -7,9 +7,12 @@
 
 namespace aether {
 
-// Build the full mip pyramid: level 0 is a copy of src, each following
-// level is an exact 2x2 box halving (edge-clamped for odd dimensions).
-std::vector<Image> build_mips(const Image& src);
+// Build the downsampled mip levels below full resolution: levels[0] is half
+// size, levels[k] halves again until 1x1 (edge-clamped for odd dimensions).
+// Each level is a 2x2 box average in premultiplied-alpha space (RGB already
+// multiplied by A) so transparent edges filter without dark fringes.
+// Empty input yields no levels.
+std::vector<Image> build_mip_levels(const Image& src);
 
 // Rotate by a multiple of 90 degrees clockwise: quarter_turns in 0..3.
 // Pure pixel transpose, lossless.

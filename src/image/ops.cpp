@@ -15,33 +15,57 @@
 
 namespace aether {
 
-std::vector<Image> build_mips(const Image& src) {
+std::vector<Image> build_mip_levels(const Image& src) {
     std::vector<Image> levels;
     if (src.empty())
         return levels;
-    levels.push_back(src);
+    const Image* prev = &src;
+    int pw = src.w, ph = src.h;
+    bool first = true;
     while (true) {
-        const Image& cur = levels.back();
-        const int nw = std::max(1, cur.w / 2);
-        const int nh = std::max(1, cur.h / 2);
-        if (nw == cur.w && nh == cur.h)
+        const int nw = std::max(1, pw / 2);
+        const int nh = std::max(1, ph / 2);
+        if (nw == pw && nh == ph)
             break;
         Image next = Image::create(nw, nh);
         for (int y = 0; y < nh; ++y) {
-            const int sy0 = std::min(y * 2, cur.h - 1);
-            const int sy1 = std::min(sy0 + 1, cur.h - 1);
-            const uint8_t* r0 = cur.row(sy0);
-            const uint8_t* r1 = cur.row(sy1);
+            const int sy0 = std::min(y * 2, ph - 1);
+            const int sy1 = std::min(sy0 + 1, ph - 1);
+            const uint8_t* r0 = prev->row(sy0);
+            const uint8_t* r1 = prev->row(sy1);
             uint8_t* o = next.row(y);
             for (int x = 0; x < nw; ++x) {
-                const int sx0 = std::min(x * 2, cur.w - 1);
-                const int sx1 = std::min(sx0 + 1, cur.w - 1);
-                for (int c = 0; c < 4; ++c)
-                    o[x * 4 + c] = static_cast<uint8_t>(
-                        (r0[sx0 * 4 + c] + r0[sx1 * 4 + c] + r1[sx0 * 4 + c] + r1[sx1 * 4 + c]) / 4);
+                const int sx0 = std::min(x * 2, pw - 1);
+                const int sx1 = std::min(sx0 + 1, pw - 1);
+                const uint8_t* p00 = r0 + sx0 * 4;
+                const uint8_t* p01 = r0 + sx1 * 4;
+                const uint8_t* p10 = r1 + sx0 * 4;
+                const uint8_t* p11 = r1 + sx1 * 4;
+                uint8_t* d = o + x * 4;
+                if (first) {
+                    // Source is straight alpha: average as premultiplied.
+                    const uint32_t a00 = p00[3], a01 = p01[3], a10 = p10[3], a11 = p11[3];
+                    const uint32_t asum = a00 + a01 + a10 + a11;
+                    d[3] = static_cast<uint8_t>((asum + 2) / 4);
+                    for (int c = 0; c < 3; ++c) {
+                        const uint32_t pre = p00[c] * a00 + p01[c] * a01 +
+                                             p10[c] * a10 + p11[c] * a11;
+                        d[c] = static_cast<uint8_t>((pre + 510) / 1020); // /4 /255
+                    }
+                } else {
+                    // Input and output are both premultiplied: plain box.
+                    for (int c = 0; c < 4; ++c) {
+                        const uint32_t sum = p00[c] + p01[c] + p10[c] + p11[c];
+                        d[c] = static_cast<uint8_t>((sum + 2) / 4);
+                    }
+                }
             }
         }
         levels.push_back(std::move(next));
+        prev = &levels.back();
+        pw = nw;
+        ph = nh;
+        first = false;
     }
     return levels;
 }

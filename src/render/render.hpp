@@ -12,7 +12,10 @@ namespace aether {
 // Everything needed to compose one frame, in logical pixels except
 // buf_w/buf_h which are physical buffer pixels (logical * buf_scale).
 struct Frame {
-    const std::vector<Image>* mips = nullptr; // full-res first, may be null
+    // Full-resolution display image (straight 8-bit RGBA), may be null.
+    const Image* base = nullptr;
+    // Downsampled premultiplied-alpha mip levels below `base`, may be null.
+    const std::vector<Image>* mips = nullptr;
     const Font* font = nullptr;
 
     int log_w = 0, log_h = 0;

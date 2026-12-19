@@ -125,33 +125,44 @@ void test_build_mips() {
             put(src, x, y, v, v, v, 255);
         }
 
-    const std::vector<Image> mips = aether::build_mips(src);
-    CHECK(mips.size() == 4); // 8x4 -> 4x2 -> 2x1 -> 1x1
-    CHECK(mips[0].w == 8 && mips[0].h == 4);
-    CHECK(mips[1].w == 4 && mips[1].h == 2);
-    CHECK(mips[2].w == 2 && mips[2].h == 1);
-    CHECK(mips[3].w == 1 && mips[3].h == 1);
-    CHECK(pixels_equal(mips[0], src));
+    // Levels are the halved sizes below full resolution: 8x4 -> 4x2 -> 2x1 -> 1x1.
+    const std::vector<Image> mips = aether::build_mip_levels(src);
+    CHECK(mips.size() == 3);
+    CHECK(mips[0].w == 4 && mips[0].h == 2);
+    CHECK(mips[1].w == 2 && mips[1].h == 1);
+    CHECK(mips[2].w == 1 && mips[2].h == 1);
 
-    // Level 1 pixel (0,0) = average of src 2x2 block (0,0),(1,0),(0,1),(1,1):
-    // values 0, 4, 32, 36 -> mean 18.
+    // Level 0 pixel (0,0) = average of src 2x2 block (0,0),(1,0),(0,1),(1,1):
+    // values 0, 4, 32, 36 -> mean 18; opaque so premultiplication is identity.
     uint8_t p[4];
-    get(mips[1], 0, 0, p);
-    CHECK(p[0] == 18);
+    get(mips[0], 0, 0, p);
+    CHECK(p[0] == 18 && p[3] == 255);
+
+    // Transparent pixels are averaged premultiplied: one opaque red plus three
+    // transparent black gives premultiplied (64, 0, 0, 64), not straight red.
+    Image alpha = Image::create(2, 2);
+    put(alpha, 0, 0, 255, 0, 0, 255);
+    put(alpha, 1, 0, 0, 0, 0, 0);
+    put(alpha, 0, 1, 0, 0, 0, 0);
+    put(alpha, 1, 1, 0, 0, 0, 0);
+    const std::vector<Image> amips = aether::build_mip_levels(alpha);
+    CHECK(amips.size() == 1);
+    get(amips[0], 0, 0, p);
+    CHECK(p[0] == 64 && p[1] == 0 && p[2] == 0 && p[3] == 64);
 
     // Odd dimensions clamp instead of falling off the edge: 5 -> 2 -> 1.
     Image odd = Image::create(5, 3);
     for (int y = 0; y < 3; ++y)
         for (int x = 0; x < 5; ++x)
             put(odd, x, y, 100, 100, 100, 255);
-    const std::vector<Image> omips = aether::build_mips(odd);
-    CHECK(omips.size() == 3);
-    CHECK(omips[1].w == 2 && omips[1].h == 1);
-    CHECK(omips[2].w == 1 && omips[2].h == 1);
-    get(omips[1], 1, 0, p);
+    const std::vector<Image> omips = aether::build_mip_levels(odd);
+    CHECK(omips.size() == 2);
+    CHECK(omips[0].w == 2 && omips[0].h == 1);
+    CHECK(omips[1].w == 1 && omips[1].h == 1);
+    get(omips[0], 1, 0, p);
     CHECK(p[0] == 100); // clamped duplicate columns stay uniform
 
-    CHECK(aether::build_mips(Image{}).empty());
+    CHECK(aether::build_mip_levels(Image{}).empty());
 }
 
 void test_codec_roundtrip() {
@@ -623,12 +634,13 @@ void test_render_is_opaque() {
     for (int y = 0; y < 48; ++y)
         for (int x = 0; x < 64; ++x)
             put(img, x, y, 200, 100, 50, 255); // opaque source
-    const std::vector<Image> mips = aether::build_mips(img);
+    const std::vector<Image> mips = aether::build_mip_levels(img);
 
     aether::Font font;
     font.load(kFontData, sizeof(kFontData));
 
     aether::Frame f;
+    f.base = &img;
     f.mips = &mips;
     f.font = &font;
     f.log_w = W;
