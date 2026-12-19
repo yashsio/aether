@@ -12,6 +12,7 @@ endif()
 add_compile_options(-Wall -Wextra)
 
 find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
 pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(WAYLAND_CURSOR REQUIRED IMPORTED_TARGET wayland-cursor)
 pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
@@ -59,12 +60,15 @@ add_library(aether_core STATIC
     src/image/codecs.cpp
     src/image/codec_svg.cpp
     src/image/ops.cpp
+    src/image/loader.cpp
     src/image/exif.cpp
     src/image/trash.cpp
     src/image/directory.cpp
     src/text/text.cpp
-    src/render/render.cpp)
+    src/render/render.cpp
+    src/app.cpp)
 target_include_directories(aether_core PUBLIC src "${GEN_DIR}" third_party third_party/stb)
+target_link_libraries(aether_core PUBLIC Threads::Threads)
 
 if(AETHER_WEBP)
     target_sources(aether_core PRIVATE src/image/codec_webp.cpp)
@@ -95,7 +99,6 @@ endif()
 
 add_executable(aether
     src/main.cpp
-    src/app.cpp
     src/platform/connection.cpp
     src/platform/window.cpp
     src/platform/shm_pool.cpp

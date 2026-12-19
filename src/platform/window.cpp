@@ -4,6 +4,9 @@
 #include "platform/shm_pool.hpp"
 #include "xdg-shell-protocol.h"
 
+#include <sys/eventfd.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -11,6 +14,7 @@
 namespace aether {
 
 Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) {
+    mWakeFd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (!conn.compositor() || !conn.wm_base() || !conn.shm())
         return;
 
@@ -50,6 +54,8 @@ Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) 
 }
 
 Window::~Window() {
+    if (mWakeFd >= 0)
+        ::close(mWakeFd);
     if (mPool)
         delete mPool;
     if (mToplevel)
@@ -58,6 +64,14 @@ Window::~Window() {
         xdg_surface_destroy(mXdgSurface);
     if (mSurface)
         wl_surface_destroy(mSurface);
+}
+
+void Window::wake() {
+    if (mWakeFd >= 0) {
+        const uint64_t one = 1;
+        const ssize_t n = ::write(mWakeFd, &one, sizeof(one));
+        (void)n;
+    }
 }
 
 void Window::set_title(const std::string& title) {

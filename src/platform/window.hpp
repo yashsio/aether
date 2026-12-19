@@ -35,6 +35,8 @@ public:
     void set_title(const std::string& title) override;
     void invalidate() override;
     void quit() override { mRunning = false; }
+    void wake() override;
+    int wake_fd() const { return mWakeFd; }
     int width() const override { return mWidth; }
     int height() const override { return mHeight; }
     int buffer_scale() const override { return mScale; }
@@ -87,6 +89,7 @@ private:
     std::set<wl_output*> mEnteredOutputs;
 
     ShmPool* mPool = nullptr;
+    int mWakeFd = -1;
     bool mResizePending = false; // size changed since last commit
 };
 

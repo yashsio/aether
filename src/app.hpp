@@ -2,12 +2,20 @@
 
 #include "image/codecs.hpp"
 #include "image/image.hpp"
+#include "image/loader.hpp"
 #include "platform/events.hpp"
 #include "render/render.hpp"
 #include "text/text.hpp"
 
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace aether {
@@ -17,15 +25,15 @@ namespace aether {
 class App : public Events {
 public:
     explicit App(Host& host);
-    ~App() override = default;
+    ~App() override;
 
     // Decode `path` and display it. When rebuild_directory is true the
-    // surrounding folder becomes the navigation list.
+    // surrounding folder becomes the navigation list. Decoding runs on a
+    // background worker; a cached image installs immediately.
     bool load_file(const std::string& path, bool rebuild_directory = true);
 
     // Compose one frame into `px` (ARGB8888, buf_w * buf_h).
     void compose(uint32_t* px, int buf_w, int buf_h);
-
 
     // Events interface
     void on_configure(int w, int h) override;
@@ -41,6 +49,7 @@ public:
     void on_pinch_end() override;
     int64_t timer_ms() override;
     void on_timer() override;
+    void on_wakeup() override;
 
     // For tests.
     double scale() const { return mScale; }
@@ -48,6 +57,7 @@ public:
     double offset_y() const { return mOffY; }
     bool fit_mode() const { return mFitMode; }
     const std::vector<std::string>& files() const { return mFiles; }
+    bool has_pending_load() const;
 
 private:
     // view math (ports of the Qt helpers)
@@ -74,16 +84,30 @@ private:
     std::string base_title() const;
     const Image& source_image() const;
     const Image& display_image() const;
+    bool has_animation() const;
+
+    // async decode / cache
+    struct CacheEntry {
+        std::shared_ptr<const LoadedImage> loaded;
+        uint64_t bytes = 0;
+        uint64_t use = 0;
+    };
+    struct DecodeTask {
+        std::string path;
+        bool high = false;
+    };
+    void install_loaded(const std::shared_ptr<const LoadedImage>& loaded);
+    void handle_load_failure(const std::string& path, const std::string& err);
+    void worker_loop();
+    void schedule_prefetch(const std::string& path);
 
     Host& mHost;
 
+    std::shared_ptr<const LoadedImage> mLoaded;
     // Premultiplied downsampled levels of the displayed image (below full
-    // res). The full-res image is either mBase/mAnimFrames or mRotated.
+    // res). The full-res image is either the loaded still/frame or mRotated.
     std::vector<Image> mMips;
-    Image mBase;    // still image, original (pre-rotation) pixels
     Image mRotated; // rotated copy while mRotation != 0
-    // Animated GIF: all frames + timing. Empty for stills.
-    std::vector<AnimationFrame> mAnimFrames;
     size_t mAnimIndex = 0;
     int64_t mAnimNextMs = -1;
     std::vector<std::string> mFiles;
@@ -113,6 +137,23 @@ private:
 
     Font mFont;
 
+    // Background decoding + LRU cache. Lock order: only mAsyncMutex; host
+    // wakeups happen after releasing it and never touch Wayland directly.
+    mutable std::mutex mAsyncMutex;
+    std::condition_variable mAsyncCv;
+    std::vector<std::thread> mWorkers;
+    std::deque<DecodeTask> mQueue;
+    std::set<std::string> mQueuedPaths;
+    std::set<std::string> mInFlightPaths;
+    std::map<std::string, CacheEntry> mCache;
+    uint64_t mCacheBytes = 0;
+    uint64_t mUseClock = 0;
+    std::string mPendingPath;
+    std::string mFailedPath;
+    std::string mFailedErr;
+    bool mStop = false;
+
+    static constexpr uint64_t kCacheBudget = 256ull * 1024 * 1024;
     static constexpr double MIN_SCALE = 0.005;
     static constexpr double MAX_SCALE = 64.0;
 };

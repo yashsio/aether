@@ -2,6 +2,7 @@
 
 #include "font_data.hpp" // generated from assets/font-subset.ttf
 #include "image/directory.hpp"
+#include "image/loader.hpp"
 #include "image/ops.hpp"
 #include "image/trash.hpp"
 
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <limits>
 #include <new>
 
 namespace fs = std::filesystem;
@@ -28,6 +30,12 @@ int64_t now_ms() {
 
 std::string filename_of(const std::string& path) {
     return fs::path(path).filename().string();
+}
+
+std::string absolute_normalized(const std::string& path) {
+    std::error_code ec;
+    const fs::path abs = fs::absolute(fs::path(path), ec).lexically_normal();
+    return ec ? path : abs.string();
 }
 
 std::string lowercase_extension(const fs::path& path) {
@@ -59,14 +67,37 @@ std::string modified_iso(const std::string& path) {
 
 App::App(Host& host) : mHost(host) {
     mFont.load(kFontData, sizeof(kFontData));
+    for (int i = 0; i < 2; ++i)
+        mWorkers.emplace_back([this] { worker_loop(); });
+}
+
+App::~App() {
+    {
+        std::lock_guard<std::mutex> lock(mAsyncMutex);
+        mStop = true;
+        mQueue.clear();
+        mQueuedPaths.clear();
+    }
+    mAsyncCv.notify_all();
+    for (std::thread& t : mWorkers) {
+        if (t.joinable())
+            t.join();
+    }
 }
 
 // --- state helpers (ports of the Qt view math) -----------------------------
 
+bool App::has_animation() const {
+    return mLoaded && mLoaded->frames.size() > 1;
+}
+
 const Image& App::source_image() const {
-    if (!mAnimFrames.empty() && mAnimIndex < mAnimFrames.size())
-        return mAnimFrames[mAnimIndex].img;
-    return mBase;
+    static const Image kEmpty;
+    if (!mLoaded)
+        return kEmpty;
+    if (has_animation() && mAnimIndex < mLoaded->frames.size())
+        return mLoaded->frames[mAnimIndex].img;
+    return mLoaded->still;
 }
 
 const Image& App::display_image() const {
@@ -182,7 +213,7 @@ int64_t App::timer_ms() {
     int64_t timer = -1;
     if (!mStatus.empty())
         timer = std::max<int64_t>(0, mStatusDeadlineMs - now_ms());
-    if (mAnimFrames.size() > 1) {
+    if (has_animation()) {
         const int64_t anim = std::max<int64_t>(0, mAnimNextMs - now_ms());
         timer = timer < 0 ? anim : std::min(timer, anim);
     }
@@ -198,7 +229,7 @@ void App::on_timer() {
         invalidate = true;
     }
 
-    if (mAnimFrames.size() > 1 && now >= mAnimNextMs) {
+    if (has_animation() && now >= mAnimNextMs) {
         advance_animation();
         invalidate = true;
     }
@@ -208,10 +239,10 @@ void App::on_timer() {
 }
 
 void App::advance_animation() {
-    if (mAnimFrames.size() <= 1)
+    if (!has_animation())
         return;
-    mAnimIndex = (mAnimIndex + 1) % mAnimFrames.size();
-    const AnimationFrame& f = mAnimFrames[mAnimIndex];
+    mAnimIndex = (mAnimIndex + 1) % mLoaded->frames.size();
+    const AnimationFrame& f = mLoaded->frames[mAnimIndex];
     mAnimNextMs = now_ms() + f.delay_ms;
     rebuild_display();
     // Fit may change if a frame has different size; re-fit in fit mode.
@@ -236,88 +267,220 @@ void App::rebuild_display() {
 }
 
 bool App::load_file(const std::string& path, bool rebuild_directory) {
-    std::vector<uint8_t> bytes;
-    std::string err;
-    if (!read_file(path, &bytes, &err)) {
-        mAnimFrames.clear();
-        mAnimFrames.shrink_to_fit();
-        mBase = Image{};
-        mRotated = Image{};
-        mMips.clear();
-        mAnimIndex = 0;
-        mAnimNextMs = -1;
-        mHost.set_title("aether");
-        set_status("Failed to load \"" + filename_of(path) + "\"" +
-                   (err.empty() ? "" : ": " + err));
-        mHost.invalidate();
-        return false;
-    }
-
-    const bool is_gif = lowercase_extension(fs::path(path)) == "gif";
-    Image img;
-    std::vector<AnimationFrame> frames;
-    bool ok = false;
-    try {
-        if (is_gif && decode_gif_frames(bytes.data(), bytes.size(), &frames, &err) &&
-            !frames.empty()) {
-            if (frames.size() == 1)
-                img = std::move(frames[0].img);
-            else
-                img = frames[0].img;
-            ok = true;
-        } else {
-            frames.clear();
-            ok = decode_image(bytes.data(), bytes.size(), &img, &err) && !img.empty();
-        }
-    } catch (const std::bad_alloc&) {
-        frames.clear();
-        err = "not enough memory to decode image";
-        ok = false;
-    }
-
-    if (!ok || img.empty()) {
-        mAnimFrames.clear();
-        mAnimFrames.shrink_to_fit();
-        mBase = Image{};
-        mRotated = Image{};
-        mMips.clear();
-        mAnimIndex = 0;
-        mAnimNextMs = -1;
-        mHost.set_title("aether");
-        set_status("Failed to load \"" + filename_of(path) + "\"" +
-                   (err.empty() ? "" : ": " + err));
-        mHost.invalidate();
-        return false;
-    }
-
+    const std::string abs = absolute_normalized(path);
     if (rebuild_directory) {
         mFiles = image_files_in(path);
-        std::error_code ec;
-        const std::string abs = fs::absolute(fs::path(path), ec).lexically_normal().string();
         const auto it = std::find(mFiles.begin(), mFiles.end(), abs);
         mCurrent = it != mFiles.end() ? static_cast<int>(it - mFiles.begin()) : -1;
         mRotation = 0;
     }
 
-    mAnimIndex = 0;
-    mRotated = Image{};
-    if (frames.size() > 1) {
-        mAnimFrames = std::move(frames);
-        mBase = Image{};
-        mAnimNextMs = now_ms() + mAnimFrames[0].delay_ms;
-    } else {
-        mAnimFrames.clear();
-        mAnimFrames.shrink_to_fit();
-        mAnimNextMs = -1;
-        mBase = std::move(img);
+    std::shared_ptr<const LoadedImage> hit;
+    {
+        std::lock_guard<std::mutex> lock(mAsyncMutex);
+        auto found = mCache.find(abs);
+        if (found != mCache.end()) {
+            found->second.use = ++mUseClock;
+            hit = found->second.loaded;
+            mPendingPath.clear();
+            mFailedPath.clear();
+            mFailedErr.clear();
+        } else {
+            mPendingPath = abs;
+            mFailedPath.clear();
+            mFailedErr.clear();
+            // Drop queued prefetches so this request is decoded next,
+            // while keeping the worker busy on anything already in flight.
+            std::deque<DecodeTask> kept;
+            for (DecodeTask& t : mQueue) {
+                if (t.high) {
+                    kept.push_back(std::move(t));
+                } else {
+                    mQueuedPaths.erase(t.path);
+                }
+            }
+            mQueue = std::move(kept);
+            if (!mQueuedPaths.count(abs) && !mInFlightPaths.count(abs)) {
+                mQueue.push_front({abs, true});
+                mQueuedPaths.insert(abs);
+            }
+        }
     }
 
+    if (hit) {
+        install_loaded(hit);
+        return true;
+    }
+    mAsyncCv.notify_all();
+    update_title();
+    return true;
+}
+
+void App::install_loaded(const std::shared_ptr<const LoadedImage>& loaded) {
+    if (!loaded)
+        return;
+    mLoaded = loaded;
+    mAnimIndex = 0;
+    mRotated = Image{};
+    if (has_animation())
+        mAnimNextMs = now_ms() + mLoaded->frames[0].delay_ms;
+    else
+        mAnimNextMs = -1;
     mRotation = 0;
     rebuild_display();
     fit_now();
     update_title();
     mHost.invalidate();
-    return true;
+
+    if (mFiles.size() > 1 && mCurrent >= 0 && mCurrent < static_cast<int>(mFiles.size())) {
+        const int n = static_cast<int>(mFiles.size());
+        schedule_prefetch(mFiles[(mCurrent + 1) % n]);
+        schedule_prefetch(mFiles[(mCurrent + n - 1) % n]);
+    }
+}
+
+void App::handle_load_failure(const std::string& path, const std::string& err) {
+    mLoaded.reset();
+    mRotated = Image{};
+    mMips.clear();
+    mAnimIndex = 0;
+    mAnimNextMs = -1;
+    mRotation = 0;
+    mHost.set_title("aether");
+    set_status("Failed to load \"" + filename_of(path) + "\"" +
+               (err.empty() ? "" : ": " + err));
+    mHost.invalidate();
+}
+
+void App::schedule_prefetch(const std::string& path) {
+    if (path.empty())
+        return;
+    std::lock_guard<std::mutex> lock(mAsyncMutex);
+    if (mStop || mCache.count(path) || mQueuedPaths.count(path) ||
+        mInFlightPaths.count(path))
+        return;
+    if (mQueue.size() >= 4)
+        return;
+    mQueue.push_back({path, false});
+    mQueuedPaths.insert(path);
+    mAsyncCv.notify_one();
+}
+
+void App::worker_loop() {
+    for (;;) {
+        DecodeTask task;
+        {
+            std::unique_lock<std::mutex> lock(mAsyncMutex);
+            mAsyncCv.wait(lock, [this] { return mStop || !mQueue.empty(); });
+            if (mStop)
+                return;
+            task = std::move(mQueue.front());
+            mQueue.pop_front();
+            mQueuedPaths.erase(task.path);
+            mInFlightPaths.insert(task.path);
+
+            // A concurrent worker may have just finished this file.
+            auto cached = mCache.find(task.path);
+            if (cached != mCache.end()) {
+                cached->second.use = ++mUseClock;
+                mInFlightPaths.erase(task.path);
+                const bool wake = task.path == mPendingPath;
+                lock.unlock();
+                if (wake)
+                    mHost.wake();
+                continue;
+            }
+        }
+
+        auto loaded = std::make_shared<LoadedImage>();
+        std::string err;
+        bool ok = false;
+        try {
+            ok = load_image_file(task.path, loaded.get(), &err);
+        } catch (const std::bad_alloc&) {
+            err = "not enough memory to decode image";
+        } catch (...) {
+            err = "decode failed";
+        }
+
+        bool wake = false;
+        {
+            std::lock_guard<std::mutex> lock(mAsyncMutex);
+            mInFlightPaths.erase(task.path);
+            if (ok) {
+                auto existing = mCache.find(task.path);
+                if (existing == mCache.end()) {
+                    const uint64_t size = static_cast<uint64_t>(loaded->bytes());
+                    mCache.emplace(task.path, CacheEntry{loaded, size, ++mUseClock});
+                    mCacheBytes += size;
+                    while (mCacheBytes > kCacheBudget && mCache.size() > 1) {
+                        auto victim = mCache.end();
+                        uint64_t oldest = std::numeric_limits<uint64_t>::max();
+                        for (auto it = mCache.begin(); it != mCache.end(); ++it) {
+                            if (it->first == task.path)
+                                continue;
+                            if (it->second.use < oldest) {
+                                oldest = it->second.use;
+                                victim = it;
+                            }
+                        }
+                        if (victim == mCache.end())
+                            break;
+                        mCacheBytes -= victim->second.bytes;
+                        mCache.erase(victim);
+                    }
+                } else {
+                    existing->second.use = ++mUseClock;
+                }
+            }
+            if (task.path == mPendingPath) {
+                if (ok) {
+                    wake = true;
+                } else {
+                    mFailedPath = task.path;
+                    mFailedErr = err;
+                    wake = true;
+                }
+            }
+        }
+        if (wake)
+            mHost.wake();
+    }
+}
+
+void App::on_wakeup() {
+    std::shared_ptr<const LoadedImage> loaded;
+    std::string failed_path, failed_err;
+    {
+        std::lock_guard<std::mutex> lock(mAsyncMutex);
+        if (mPendingPath.empty())
+            return;
+        auto it = mCache.find(mPendingPath);
+        if (it != mCache.end()) {
+            loaded = it->second.loaded;
+            it->second.use = ++mUseClock;
+            mPendingPath.clear();
+            mFailedPath.clear();
+            mFailedErr.clear();
+        } else if (mFailedPath == mPendingPath) {
+            failed_path = mPendingPath;
+            failed_err = mFailedErr;
+            mPendingPath.clear();
+            mFailedPath.clear();
+            mFailedErr.clear();
+        } else {
+            return; // still decoding
+        }
+    }
+    if (loaded)
+        install_loaded(loaded);
+    else
+        handle_load_failure(failed_path, failed_err);
+}
+
+bool App::has_pending_load() const {
+    std::lock_guard<std::mutex> lock(mAsyncMutex);
+    return !mPendingPath.empty();
 }
 
 void App::navigate(int offset) {
@@ -343,13 +506,26 @@ void App::delete_current() {
         return;
     }
     set_status("Moved \"" + name + "\" to Trash");
+    {
+        const std::string abs = absolute_normalized(path);
+        std::lock_guard<std::mutex> lock(mAsyncMutex);
+        auto it = mCache.find(abs);
+        if (it != mCache.end()) {
+            mCacheBytes -= it->second.bytes;
+            mCache.erase(it);
+        }
+        if (mPendingPath == abs) {
+            mPendingPath.clear();
+            mFailedPath.clear();
+            mFailedErr.clear();
+        }
+    }
 
     mFiles.erase(mFiles.begin() + mCurrent);
     if (mFiles.empty()) {
         mMips.clear();
-        mBase = Image{};
+        mLoaded.reset();
         mRotated = Image{};
-        mAnimFrames.clear();
         mAnimIndex = 0;
         mAnimNextMs = -1;
         mCurrent = -1;
@@ -413,6 +589,15 @@ void App::save_rotation() {
 
     if (save_image(path, rotated, &err)) {
         mRotation = 0;
+        {
+            const std::string abs = absolute_normalized(path);
+            std::lock_guard<std::mutex> lock(mAsyncMutex);
+            auto it = mCache.find(abs);
+            if (it != mCache.end()) {
+                mCacheBytes -= it->second.bytes;
+                mCache.erase(it);
+            }
+        }
         load_file(path, false);
     } else {
         set_status("Failed to save rotated image: " + err);

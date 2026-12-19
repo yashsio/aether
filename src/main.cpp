@@ -5,6 +5,7 @@
 #include "platform/window.hpp"
 
 #include <poll.h>
+#include <unistd.h>
 
 #include <cerrno>
 #include <chrono>
@@ -116,8 +117,9 @@ int main(int argc, char** argv) {
             break;
         }
 
-        pollfd pfd{fd, POLLIN, 0};
-        const int r = poll(&pfd, 1, timeout);
+        pollfd pfds[2] = {{fd, POLLIN, 0}, {window.wake_fd(), POLLIN, 0}};
+        const nfds_t nfds = pfds[1].fd >= 0 ? 2 : 1;
+        const int r = poll(pfds, nfds, timeout);
         if (r < 0 && errno != EINTR) {
             wl_display_cancel_read(display);
             break;
@@ -127,15 +129,25 @@ int main(int argc, char** argv) {
             app.on_timer();
             continue;
         }
-        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+        if (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
             wl_display_cancel_read(display);
             break;
         }
-        if (wl_display_read_events(display) < 0)
-            break;
+        if (nfds > 1 && (pfds[1].revents & POLLIN)) {
+            uint64_t drain;
+            while (::read(pfds[1].fd, &drain, sizeof(drain)) > 0) {
+            }
+        }
+        if (pfds[0].revents & POLLIN) {
+            if (wl_display_read_events(display) < 0)
+                break;
+        } else {
+            // No display event arrived; cancel the prepared read.
+            wl_display_cancel_read(display);
+        }
         if (wl_display_dispatch_pending(display) < 0)
             break;
-
+        app.on_wakeup();
         if (!window.running())
             running = false;
     }

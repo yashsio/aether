@@ -60,6 +60,8 @@ struct Events {
     // -1 = none pending. on_timer() fires when it elapses.
     virtual int64_t timer_ms() { return -1; }
     virtual void on_timer() {}
+    // Background work (async decode) woke the host; poll for results.
+    virtual void on_wakeup() {}
     virtual ~Events() = default;
 };
 
@@ -71,6 +73,8 @@ struct Host {
     virtual int width() const = 0;  // logical
     virtual int height() const = 0; // logical
     virtual int buffer_scale() const = 0;
+    // Thread-safe wakeup for background work; default no-op (tests poll).
+    virtual void wake() {}
     virtual ~Host() = default;
 };
 
