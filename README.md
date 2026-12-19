@@ -12,22 +12,31 @@ font rasterizer are vendored (stb).
 
 ## Features
 
-- **Formats** (decode): PNG, JPEG, BMP, TGA, GIF (including animated GIF with
-  per-frame timing), HDR, PSD, PNM (PPM/PGM/PBM),
-  PIC, WebP (default build), SVG (rasterized with nanosvg). **Encode** (for
-  rotation save): PNG, JPEG, BMP, TGA, WebP (lossless). Rotating an SVG writes
-  a `<name>.rotated.png` sibling rather than touching the vector source.
+- **Formats** (decode): PNG, JPEG, BMP, TGA, GIF, HDR, PSD, PNM (PPM/PGM/PBM),
+  PIC, WebP (default build), SVG (rasterized with nanosvg).
+  **Animated GIF, APNG and animated WebP** are played with per-frame timing.
+  **Encode** (for rotation save): PNG, JPEG, BMP, TGA, WebP (lossless).
+  Rotating an SVG writes a `<name>.rotated.png` sibling rather than touching
+  the vector source.
 - **Navigation**: browse a folder with the arrow keys (wraps around), natural
-  sort (`img2.png` before `img10.png`).
-- **View**: fit-to-window and 1:1, zoom in/out, free pan by dragging.
-- **Rotate** left/right in 90° steps, optionally saving the rotation back to
-  disk losslessly.
-- **Touchpad pinch-to-zoom** (anchored under your fingers) and Ctrl+wheel zoom
-  (anchored on the image center).
-- **Metadata overlay** (toggle filename, path, size, resolution, modified time).
-- **Help overlay** (toggle display all the keybinds)
-- **Drag & drop** an image onto the window to open it, and delete the current
-  image with Delete/Backspace.
+  sort (`img2.png` before `img10.png`), or open several explicit files.
+- **View**: fit-to-window and 1:1, zoom in/out, free pan by dragging,
+  double-click to toggle fit. Images decode asynchronously and neighbouring
+  files are prefetched into a bounded LRU cache.
+- **HiDPI & fractional scaling**: honours `wl_surface` scale and
+  `wp_fractional_scale_v1` + `wp_viewporter` when the compositor offers them.
+- **Rotation**: rotate left/right in 90° steps, optionally saving the rotation
+  back to disk losslessly and atomically.
+- **Touchpad pinch-to-zoom** (anchored under your fingers), Ctrl+wheel zoom
+  (anchored on the image center), and keyboard auto-repeat for navigation.
+- **Metadata overlay** (toggle filename, path, size, resolution, modified time)
+  and a **help overlay** listing all keybinds.
+- **Drag & drop** image files onto the window, and delete the current image to
+  the XDG trash with Delete/Backspace.
+- **Safety**: decode and file-size limits guard against decompression bombs;
+  JPEG/PNG EXIF orientation is applied on decode; rotations are saved via
+  temp-file + atomic rename.
+- Ships a `.desktop` entry, scalable icon and image MIME associations.
 
 ---
 
@@ -36,11 +45,12 @@ font rasterizer are vendored (stb).
 - A C++17 compiler (GCC or Clang) and **CMake ≥ 3.16**
 - **Wayland** client libraries:
   - `wayland-client` and `wayland-cursor` (both from the `wayland` package)
-  - `wayland-scanner` + `wayland-protocols` (build time only)
+  - `wayland-scanner` + `wayland-protocols` (build time only; includes
+    xdg-shell, pointer-gestures, fractional-scale and viewporter XML)
   - `libxkbcommon` (keyboard layout handling)
   - `libffi` (transitive dependency of `wayland-client`)
 
-The application links only these (plus a static libwebp build). Everything
+The application links only these (plus libwebp when enabled). Everything
 above the platform layer — image decoding/encoding, mipmap generation, font
 rasterization — is compiled in.
 
@@ -51,8 +61,9 @@ rasterization — is compiled in.
 WebP is enabled by default: CMake fetches a pinned libwebp release
 (v1.6.0, SHA-256 verified) and builds it statically. Pass
 `-DAETHER_WEBP=OFF` to omit it, or `-DAETHER_WEBP_SYSTEM=ON` to link a
-system libwebp through `pkg-config` instead (what the Nix package does).
-SVG support is always compiled in via the vendored nanosvg.
+system libwebp through `pkg-config` instead (the `libwebp` + `libwebpdemux`
+modules are needed; what the Nix package does). SVG support is always
+compiled in via the vendored nanosvg.
 
 ---
 
@@ -62,8 +73,8 @@ SVG support is always compiled in via the vendored nanosvg.
 
 The repo ships a flake providing the exact toolchain (GCC, CMake,
 `pkg-config`, Wayland, `wayland-scanner`, `wayland-protocols`,
-`libxkbcommon`, `libffi`, `clangd`, `gdb`):
-   
+`libxkbcommon`, `libffi`, `libwebp`, `clangd`, `gdb`):
+
     nix develop                          # enter the dev shell
     cmake -B build                       # configure
     cmake --build build -j"$(nproc)"     # compile
@@ -75,13 +86,14 @@ The repo ships a flake providing the exact toolchain (GCC, CMake,
 Install the toolchain and Wayland development packages:
 
     sudo apt install build-essential cmake pkg-config \
-        libwayland-dev libxkbcommon-dev libffi-dev     # Debian/Ubuntu
+        libwayland-dev libxkbcommon-dev libffi-dev libwebp-dev     # Debian/Ubuntu
     # or
     sudo dnf install gcc-c++ cmake pkgconf \
-    wayland-devel wayland-protocols-devel libxkbcommon-devel libffi-devel  # Fedora
+        wayland-devel wayland-protocols-devel libxkbcommon-devel libffi-devel \
+        libwebp-devel     # Fedora
     # or
     sudo pacman -S base-devel cmake pkgconf \
-    wayland wayland-protocols libxkbcommon libffi  # Arch
+        wayland wayland-protocols libxkbcommon libffi libwebp  # Arch
 
 Then:
 
@@ -89,35 +101,64 @@ Then:
     cmake --build build -j"$(nproc)"
     ./build/aether path/to/photo.jpg
 
+Optionally install the binary, desktop entry, icon and MIME associations:
+
+    cmake --install build --prefix ~/.local
+
 You can also drag an image file onto a running window.
 
 ### Tests
 
     ctest --test-dir build --output-on-failure
 
-The test suite (`tests/test_ops.cpp`) covers the non-platform logic: image
-rotation, mip generation, codec round-trips, natural sort, saved-file
-round-trips, and the renderer's opacity/partial-redraw invariants.
+`tests/test_ops.cpp` covers the non-platform logic: image rotation, mip
+generation, codec round-trips, animated GIF/APNG/WebP decoding, natural sort,
+saved-file round-trips, EXIF orientation, trash moves and the renderer's
+opacity/partial-redraw invariants. `tests/test_app.cpp` drives the app state
+machine through a fake host (navigation, modifiers, double-click proximity,
+zoom/pan, SVG re-rasterization, async load/cache). CI runs both suites under
+AddressSanitizer and UndefinedBehaviorSanitizer on every push and PR.
 
 ---
 
 ## Usage
 
-    aether <image>
+    aether [options] <image> [image...]
 
-Launches into the folder containing `<image>`, so the arrow keys navigate the
-other images in that directory. A rotation operation is saved with `Ctrl+S` rewrites the file in place.
+    -h, --help     show help and exit
+    -V, --version  print version and exit
+    --             stop option parsing
+
+With one image, Aether opens it inside its containing folder so the arrow keys
+navigate the other images there (natural sort, wrapping). With several paths
+they form the navigation list directly. Files can also be dropped onto the
+running window.
+
+Keybinds:
+
+- `F` / double-click: toggle fit and 1:1
+- `0` / `1` (also numpad): reset to 1:1
+- `+`/`-` (also numpad): zoom in/out
+- Arrow keys, `Space`, `PageUp`/`PageDown`: navigate (wraps)
+- `Delete` / `Backspace`: move the current image to the XDG trash
+- `Ctrl+M` / `M`: toggle metadata
+- `Ctrl+R` / `Ctrl+L`: rotate right/left in 90° steps
+- `Ctrl+S`: save the rotation to disk
+- `?` / `/`: toggle the help overlay
+- `F11`: toggle fullscreen
+- `Q` or `Esc`: quit (`Esc` first closes the help overlay)
 
 Just press the `?` key or `/` for the help overlay at runtime.
 
 ### SVG notes
 
-SVG is rasterized once at its natural size (capped at 4096 px on the long
-edge), then treated like any other bitmap, so it softens when zoomed past 1:1.
-nanosvg covers shapes, paths, transforms, gradients and clip paths, but not
-text, filters, CSS selectors or external references. Because there is no SVG
-encoder, `Ctrl+S` after rotating an SVG writes `photo.rotated.png` next to
-`photo.svg` and leaves the original untouched.
+SVG is rasterized with nanosvg at its natural size (capped at 4096 px on the
+long edge) and re-rasterized from the retained vector source when you zoom in
+so lines and shapes stay crisp up to that cap. nanosvg covers shapes, paths,
+transforms, gradients and clip paths, but not text, filters, CSS selectors or
+external references. Because there is no SVG encoder, `Ctrl+S` after rotating
+an SVG writes `photo.rotated.png` next to `photo.svg` and leaves the original
+untouched.
 
 ---
 
