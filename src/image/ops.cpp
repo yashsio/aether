@@ -2,7 +2,14 @@
 
 #include "image/codecs.hpp"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 
@@ -68,7 +75,8 @@ Image rotate_quarters(const Image& src, int quarter_turns) {
 }
 
 bool save_image(const std::string& path, const Image& img, std::string* err) {
-    const std::filesystem::path p(path);
+    namespace fs = std::filesystem;
+    const fs::path p(path);
     std::string ext = p.extension().string();
     if (!ext.empty())
         ext.erase(0, 1); // strip dot
@@ -81,12 +89,85 @@ bool save_image(const std::string& path, const Image& img, std::string* err) {
     std::vector<uint8_t> bytes = codec->encode(img, err);
     if (bytes.empty())
         return false;
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f.write(reinterpret_cast<const char*>(bytes.data()),
-                 static_cast<std::streamsize>(bytes.size()))) {
+
+    // Preserve the mode of an existing file; keep the umask default for new
+    // files. Refuse to replace non-regular targets (e.g. directories/FIFOs).
+    mode_t mode = 0;
+    bool preserve_mode = false;
+    struct stat st {};
+    if (::stat(path.c_str(), &st) == 0) {
+        if (!S_ISREG(st.st_mode)) {
+            if (err)
+                *err = "cannot replace non-regular file: " + path;
+            return false;
+        }
+        mode = st.st_mode & 07777;
+        preserve_mode = true;
+    }
+
+    // Write to a sibling temp file and atomically rename over the target so a
+    // failed encode/write can never truncate or corrupt the user's original.
+    static std::atomic<uint64_t> counter{0};
+    const fs::path dir = p.parent_path().empty() ? fs::path(".") : p.parent_path();
+    const std::string tmp_name = p.filename().string() + ".aether-tmp-" +
+                                 std::to_string(static_cast<long long>(::getpid())) + "-" +
+                                 std::to_string(counter.fetch_add(1));
+    const fs::path tmp = dir / tmp_name;
+
+    const auto fail = [&](const std::string& why) {
         if (err)
-            *err = "write failed: " + path;
+            *err = why;
+        ::unlink(tmp.c_str());
         return false;
+    };
+
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+                          preserve_mode ? mode : 0666);
+    if (fd < 0)
+        return fail("cannot create temporary file: " + std::string(std::strerror(errno)));
+
+    if (preserve_mode && ::fchmod(fd, mode) != 0) {
+        const int saved = errno;
+        ::close(fd);
+        return fail("cannot set file mode: " + std::string(std::strerror(saved)));
+    }
+
+    size_t written = 0;
+    while (written < bytes.size()) {
+        const ssize_t n =
+            ::write(fd, bytes.data() + written, bytes.size() - written);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            const int saved = errno;
+            ::close(fd);
+            return fail("write failed: " + std::string(std::strerror(saved)));
+        }
+        if (n == 0) {
+            ::close(fd);
+            return fail("write failed: short write");
+        }
+        written += static_cast<size_t>(n);
+    }
+    if (::fsync(fd) != 0) {
+        const int saved = errno;
+        ::close(fd);
+        return fail("write failed: " + std::string(std::strerror(saved)));
+    }
+    if (::close(fd) != 0)
+        return fail("write failed: " + std::string(std::strerror(errno)));
+    if (::rename(tmp.c_str(), path.c_str()) != 0) {
+        const int saved = errno;
+        ::unlink(tmp.c_str());
+        if (err)
+            *err = "cannot replace " + path + ": " + std::strerror(saved);
+        return false;
+    }
+    // Best-effort directory durability so the rename survives a power loss.
+    const int dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd >= 0) {
+        ::fsync(dfd);
+        ::close(dfd);
     }
     return true;
 }

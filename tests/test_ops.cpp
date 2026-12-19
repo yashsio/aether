@@ -6,6 +6,8 @@
 #include "render/render.hpp"
 #include "text/text.hpp"
 
+#include <sys/stat.h>
+
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -248,6 +250,30 @@ void test_save_image() {
     // Unknown extension fails with a message, not a crash.
     CHECK(!aether::save_image("nope.xyz", src, &err));
     CHECK(!err.empty());
+
+    // Atomic replace preserves the existing file's mode and leaves no temp file.
+    const char* mode_path = "aether_test_mode.png";
+    {
+        FILE* f = std::fopen(mode_path, "wb");
+        CHECK(f != nullptr);
+        if (f)
+            std::fclose(f);
+        ::chmod(mode_path, 0600);
+    }
+    Image other = Image::create(2, 2);
+    for (int i = 0; i < 4; ++i)
+        put(other, i % 2, i / 2, 1, 2, 3, 255);
+    CHECK(aether::save_image(mode_path, src, &err));
+    CHECK(aether::save_image(mode_path, other, &err));
+    struct stat st {};
+    CHECK(::stat(mode_path, &st) == 0);
+    CHECK((st.st_mode & 0777) == 0600);
+    std::vector<uint8_t> raw;
+    CHECK(aether::read_file(mode_path, &raw, &err));
+    Image back2;
+    CHECK(aether::decode_image(raw.data(), raw.size(), &back2, &err));
+    CHECK(pixels_equal(back2, other));
+    std::remove(mode_path);
 }
 
 void test_read_file() {
