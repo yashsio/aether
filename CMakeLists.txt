@@ -84,6 +84,7 @@ option(AETHER_WEBP_SYSTEM "Use the system libwebp instead of downloading it" OFF
 add_library(aether_core STATIC
     src/image/codecs.cpp
     src/image/codec_svg.cpp
+    src/image/codec_apng.cpp
     src/image/ops.cpp
     src/image/loader.cpp
     src/image/exif.cpp
@@ -99,7 +100,7 @@ if(AETHER_WEBP)
     target_sources(aether_core PRIVATE src/image/codec_webp.cpp)
     target_compile_definitions(aether_core PUBLIC AETHER_WEBP=1)
     if(AETHER_WEBP_SYSTEM)
-        pkg_check_modules(LIBWEBP REQUIRED IMPORTED_TARGET libwebp)
+        pkg_check_modules(LIBWEBP REQUIRED IMPORTED_TARGET libwebp libwebpdemux)
         target_link_libraries(aether_core PUBLIC PkgConfig::LIBWEBP)
     else()
         include(FetchContent)
@@ -118,7 +119,7 @@ if(AETHER_WEBP)
         set(WEBP_BUILD_EXTRAS OFF CACHE BOOL "" FORCE)
         set(WEBP_BUILD_LIBWEBPMUX OFF CACHE BOOL "" FORCE)
         FetchContent_MakeAvailable(libwebp)
-        target_link_libraries(aether_core PUBLIC webp)
+        target_link_libraries(aether_core PUBLIC webp webpdemux)
     endif()
 endif()
 

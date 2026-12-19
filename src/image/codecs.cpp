@@ -147,8 +147,12 @@ void register_stb_codecs(std::vector<Codec>& v) {
 
 #ifdef AETHER_WEBP
 void register_webp_codec(std::vector<Codec>& v); // codec_webp.cpp
+bool decode_webp_frames(const uint8_t* data, size_t size,
+                        std::vector<AnimationFrame>* out, std::string* err);
 #endif
 void register_svg_codec(std::vector<Codec>& v); // codec_svg.cpp
+bool decode_apng_frames(const uint8_t* data, size_t size,
+                        std::vector<AnimationFrame>* out, std::string* err);
 
 const std::vector<Codec>& codecs() {
     static const std::vector<Codec> all = [] {
@@ -349,6 +353,26 @@ bool decode_gif_frames(const uint8_t* data, size_t size,
     if (delays)
         stbi_image_free(delays);
     return true;
+}
+
+bool decode_anim_frames(const uint8_t* data, size_t size,
+                        std::vector<AnimationFrame>* out, std::string* err) {
+    if (!out || !data || size == 0)
+        return false;
+    out->clear();
+    if (size >= 6 && (std::memcmp(data, "GIF87a", 6) == 0 ||
+                      std::memcmp(data, "GIF89a", 6) == 0))
+        return decode_gif_frames(data, size, out, err);
+    if (size >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' &&
+        data[3] == 'G' && data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A &&
+        data[7] == 0x0A)
+        return decode_apng_frames(data, size, out, err);
+#ifdef AETHER_WEBP
+    if (size >= 12 && std::memcmp(data, "RIFF", 4) == 0 &&
+        std::memcmp(data + 8, "WEBP", 4) == 0)
+        return decode_webp_frames(data, size, out, err);
+#endif
+    return false;
 }
 
 const Codec* codec_for_extension(std::string_view ext) {

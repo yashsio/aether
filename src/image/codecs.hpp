@@ -48,6 +48,12 @@ const Codec* codec_for_extension(std::string_view ext);
 bool decode_gif_frames(const uint8_t* data, size_t size,
                        std::vector<AnimationFrame>* out, std::string* err);
 
+// Decode an animated container (GIF, APNG, animated WebP) into frames with
+// per-frame delays in ms. Returns false when the data is not animated or
+// cannot be decoded; callers fall back to decode_image for still images.
+bool decode_anim_frames(const uint8_t* data, size_t size,
+                        std::vector<AnimationFrame>* out, std::string* err);
+
 // Union of all codec extensions, lower-case (for directory browsing).
 const std::vector<std::string>& browse_extensions();
 

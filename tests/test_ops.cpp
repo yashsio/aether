@@ -4,6 +4,7 @@
 #include "image/image.hpp"
 #include "image/ops.hpp"
 #include "image/exif.hpp"
+#include "image/loader.hpp"
 #include "render/render.hpp"
 #include "text/text.hpp"
 #include "image/trash.hpp"
@@ -624,6 +625,157 @@ void test_decode_gif_frames() {
     CHECK(!err.empty());
 }
 
+void append_png_chunk(std::vector<uint8_t>& out, const char* type,
+                      const std::vector<uint8_t>& data) {
+    put_be32(out, static_cast<uint32_t>(data.size()));
+    const size_t start = out.size();
+    out.insert(out.end(), type, type + 4);
+    out.insert(out.end(), data.begin(), data.end());
+    put_be32(out, png_crc32(out.data() + start, 4 + data.size()));
+}
+
+std::vector<uint8_t> png_chunk_data(const std::vector<uint8_t>& png, const char* type) {
+    std::vector<uint8_t> out;
+    size_t p = 8;
+    while (p + 12 <= png.size()) {
+        const uint8_t* h = png.data() + p;
+        const size_t len = (static_cast<size_t>(h[0]) << 24) |
+                           (static_cast<size_t>(h[1]) << 16) |
+                           (static_cast<size_t>(h[2]) << 8) | h[3];
+        if (len > png.size() - p - 12)
+            break;
+        if (std::memcmp(h + 4, type, 4) == 0)
+            out.insert(out.end(), h + 8, h + 8 + len);
+        p += 12 + len;
+    }
+    return out;
+}
+
+void test_apng_and_animation_loader() {
+    using namespace aether;
+    const Codec* png = codec_for_extension("png");
+    CHECK(png && png->encode);
+    if (!png || !png->encode)
+        return;
+    std::string err;
+    Image f0 = Image::create(2, 1);
+    put(f0, 0, 0, 255, 0, 0, 255);
+    put(f0, 1, 0, 255, 0, 0, 255);
+    Image f1 = Image::create(1, 1);
+    put(f1, 0, 0, 0, 255, 0, 255);
+    const std::vector<uint8_t> p0 = png->encode(f0, &err);
+    const std::vector<uint8_t> p1 = png->encode(f1, &err);
+    CHECK(!p0.empty() && !p1.empty());
+    if (p0.empty() || p1.empty())
+        return;
+    const std::vector<uint8_t> ihdr = png_chunk_data(p0, "IHDR");
+    const std::vector<uint8_t> idat0 = png_chunk_data(p0, "IDAT");
+    const std::vector<uint8_t> idat1 = png_chunk_data(p1, "IDAT");
+    CHECK(ihdr.size() == 13 && !idat0.empty() && !idat1.empty());
+
+    std::vector<uint8_t> apng = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    append_png_chunk(apng, "IHDR", ihdr);
+    std::vector<uint8_t> actl;
+    put_be32(actl, 2); // frames
+    put_be32(actl, 0); // plays
+    append_png_chunk(apng, "acTL", actl);
+    auto append_fctl = [&](uint32_t seq, uint32_t w, uint32_t h, uint32_t x, uint32_t y,
+                           uint16_t dn, uint16_t dd, uint8_t dispose, uint8_t blend) {
+        std::vector<uint8_t> c;
+        put_be32(c, seq);
+        put_be32(c, w);
+        put_be32(c, h);
+        put_be32(c, x);
+        put_be32(c, y);
+        c.push_back(static_cast<uint8_t>(dn >> 8));
+        c.push_back(static_cast<uint8_t>(dn));
+        c.push_back(static_cast<uint8_t>(dd >> 8));
+        c.push_back(static_cast<uint8_t>(dd));
+        c.push_back(dispose);
+        c.push_back(blend);
+        append_png_chunk(apng, "fcTL", c);
+    };
+    append_fctl(0, 2, 1, 0, 0, 1, 10, 0, 0); // 100 ms
+    append_png_chunk(apng, "IDAT", idat0);
+    append_fctl(1, 1, 1, 1, 0, 1, 2, 0, 0); // 500 ms, right pixel
+    std::vector<uint8_t> fdat;
+    put_be32(fdat, 2); // sequence number
+    fdat.insert(fdat.end(), idat1.begin(), idat1.end());
+    append_png_chunk(apng, "fdAT", fdat);
+    append_png_chunk(apng, "IEND", {});
+
+    std::vector<AnimationFrame> frames;
+    err.clear();
+    CHECK(decode_anim_frames(apng.data(), apng.size(), &frames, &err));
+    CHECK(frames.size() == 2);
+    if (frames.size() == 2) {
+        CHECK(frames[0].delay_ms == 100);
+        CHECK(frames[1].delay_ms == 500);
+        CHECK(frames[0].img.w == 2 && frames[0].img.h == 1);
+        uint8_t px[4];
+        get(frames[0].img, 1, 0, px);
+        CHECK(px[0] == 255 && px[1] == 0 && px[3] == 255);
+        // Second frame replaces the right pixel, leaving the left red.
+        get(frames[1].img, 0, 0, px);
+        CHECK(px[0] == 255 && px[1] == 0 && px[3] == 255);
+        get(frames[1].img, 1, 0, px);
+        CHECK(px[0] == 0 && px[1] == 255 && px[3] == 255);
+    }
+
+    // The shared loader routes APNGs through the animation decoder.
+    const char* path = "aether_test_anim.png";
+    {
+        FILE* f = std::fopen(path, "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            std::fwrite(apng.data(), 1, apng.size(), f);
+            std::fclose(f);
+        }
+    }
+    LoadedImage loaded;
+    err.clear();
+    CHECK(load_image_file(path, &loaded, &err));
+    CHECK(loaded.frames.size() == 2);
+    CHECK(loaded.still.empty());
+    std::remove(path);
+
+    // Still PNGs are not misclassified as animations.
+    std::vector<AnimationFrame> still;
+    CHECK(!decode_anim_frames(p0.data(), p0.size(), &still, &err));
+}
+
+#ifdef AETHER_WEBP
+void test_animated_webp() {
+    using namespace aether;
+    // 2x2 lossless animated WebP: red frame for 100 ms, then green for 200 ms.
+    static const unsigned char kAnimWebp[] = {
+        0x52, 0x49, 0x46, 0x46, 0x84, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58,
+        0x0a, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x41, 0x4e,
+        0x49, 0x4d, 0x06, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x41, 0x4e, 0x4d, 0x46,
+        0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x64, 0x00, 0x00, 0x02, 0x56, 0x50, 0x38, 0x4c, 0x0f, 0x00, 0x00, 0x00, 0x2f, 0x01, 0x40, 0x00,
+        0x00, 0x07, 0x10, 0xfd, 0x8f, 0xfe, 0x07, 0x22, 0xa2, 0xff, 0x01, 0x00, 0x41, 0x4e, 0x4d, 0x46,
+        0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0xc8, 0x00, 0x00, 0x00, 0x56, 0x50, 0x38, 0x4c, 0x0f, 0x00, 0x00, 0x00, 0x2f, 0x01, 0x40, 0x00,
+        0x00, 0x07, 0xd0, 0xff, 0x88, 0xfe, 0x07, 0x22, 0xa2, 0xff, 0x01, 0x00,
+    };
+    std::vector<AnimationFrame> frames;
+    std::string err;
+    CHECK(decode_anim_frames(kAnimWebp, sizeof(kAnimWebp), &frames, &err));
+    CHECK(frames.size() == 2);
+    if (frames.size() == 2) {
+        CHECK(frames[0].img.w == 2 && frames[0].img.h == 2);
+        CHECK(frames[0].delay_ms == 100);
+        CHECK(frames[1].delay_ms == 200);
+        uint8_t px[4];
+        get(frames[0].img, 1, 1, px);
+        CHECK(px[0] == 255 && px[1] == 0 && px[2] == 0 && px[3] == 255);
+        get(frames[1].img, 1, 1, px);
+        CHECK(px[0] == 0 && px[1] == 255 && px[2] == 0 && px[3] == 255);
+    }
+}
+#endif
+
 // The window surface is ARGB8888 with no compositor blur; every pixel we
 // emit must be fully opaque (alpha byte 0xFF) or the window shows through.
 void test_render_is_opaque() {
@@ -687,6 +839,10 @@ int main() {
     test_codec_roundtrip();
     test_save_image();
     test_decode_gif_frames();
+    test_apng_and_animation_loader();
+#ifdef AETHER_WEBP
+    test_animated_webp();
+#endif
     test_svg_decode();
     test_read_file();
     test_exif_orientation();
