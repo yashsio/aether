@@ -92,7 +92,9 @@ private:
     void flush_scroll();      // deliver accumulated scroll (frame path)
     void deliver_scroll_immediate(); // legacy path, wl_pointer < 5
     unsigned current_mods() const;
-    Key translate_key(uint32_t keysym) const;
+    static Key translate_key(uint32_t keysym);
+    static bool repeatable(Key key);
+    void stop_repeat();
 
     Connection& mConn;
     Events& mEvents;
@@ -124,7 +126,6 @@ private:
     Key mRepeatMapped = Key::Unknown;
     int64_t mRepeatDeadlineMs = -1;
 
-    uint32_t mEnterSerial = 0;
     bool mPointerOver = false;
 
     // Pinch: pointer position at gesture begin (dx/dy are relative to it).

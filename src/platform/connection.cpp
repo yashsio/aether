@@ -132,8 +132,6 @@ void Connection::handle_output_scale(void* data, wl_output* output, int32_t fact
     auto it = self->mOutputs.find(output);
     if (it != self->mOutputs.end())
         it->second.scale = std::max(1, factor);
-    if (self->on_output_event)
-        self->on_output_event();
 }
 
 void Connection::handle_output_name(void*, wl_output*, const char*) {}

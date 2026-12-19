@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <string>
 
@@ -45,9 +44,6 @@ public:
 
     // Scale of a bound output (default 1).
     int output_scale(wl_output* output) const;
-
-    // Called whenever any output's properties change (scale etc.).
-    std::function<void()> on_output_event;
 
 private:
     static void handle_global(void* data, wl_registry* registry, uint32_t name,

@@ -33,6 +33,23 @@ int64_t mono_ms() {
         .count();
 }
 
+bool is_repeatable_key(Key key) {
+    switch (key) {
+    case Key::Left:
+    case Key::Right:
+    case Key::Up:
+    case Key::Down:
+    case Key::Space:
+    case Key::PageUp:
+    case Key::PageDown:
+    case Key::ZoomIn:
+    case Key::ZoomOut:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool is_ctrl_down(xkb_state* state) {
     return state && xkb_state_mod_name_is_active(state, XKB_MOD_NAME_CTRL,
                                                  XKB_STATE_MODS_EFFECTIVE) > 0;
@@ -145,7 +162,6 @@ void Input::handle_pointer_enter(void* data, wl_pointer* pointer, uint32_t seria
     if (surface != self->mWindow.surface())
         return;
     self->mPointerOver = true;
-    self->mEnterSerial = serial;
     self->mCursors->show(pointer, serial, false, self->mWindow.buffer_scale());
 }
 
@@ -321,16 +337,21 @@ void Input::handle_keymap(void* data, wl_keyboard*, uint32_t format, int32_t fd,
 }
 
 void Input::handle_keyboard_enter(void*, wl_keyboard*, uint32_t, wl_surface*, wl_array*) {}
-void Input::handle_keyboard_leave(void*, wl_keyboard*, uint32_t, wl_surface*) {}
+void Input::handle_keyboard_leave(void* data, wl_keyboard*, uint32_t, wl_surface*) {
+    static_cast<Input*>(data)->stop_repeat();
+}
+
+void Input::stop_repeat() {
+    mRepeatActive = false;
+    mRepeatDeadlineMs = -1;
+}
 
 void Input::handle_key(void* data, wl_keyboard*, uint32_t, uint32_t, uint32_t key,
                        uint32_t state) {
     auto* self = static_cast<Input*>(data);
     if (state == WL_KEYBOARD_KEY_STATE_RELEASED) {
-        if (self->mRepeatActive && key == self->mRepeatKey) {
-            self->mRepeatActive = false;
-            self->mRepeatDeadlineMs = -1;
-        }
+        if (self->mRepeatActive && key == self->mRepeatKey)
+            self->stop_repeat();
         return;
     }
     if (state != WL_KEYBOARD_KEY_STATE_PRESSED || !self->mXkbState)
@@ -341,14 +362,13 @@ void Input::handle_key(void* data, wl_keyboard*, uint32_t, uint32_t, uint32_t ke
     if (mapped == Key::Unknown)
         return;
     self->mEvents.on_key(mapped, self->current_mods());
-    if (self->mRepeatRate > 0) {
+    if (self->mRepeatRate > 0 && self->repeatable(mapped)) {
         self->mRepeatActive = true;
         self->mRepeatKey = key;
         self->mRepeatMapped = mapped;
         self->mRepeatDeadlineMs = mono_ms() + std::max(0, self->mRepeatDelayMs);
     } else {
-        self->mRepeatActive = false;
-        self->mRepeatDeadlineMs = -1;
+        self->stop_repeat();
     }
 }
 
@@ -401,7 +421,11 @@ unsigned Input::current_mods() const {
     return mods;
 }
 
-Key Input::translate_key(uint32_t keysym) const {
+bool Input::repeatable(Key key) {
+    return is_repeatable_key(key);
+}
+
+Key Input::translate_key(uint32_t keysym) {
     switch (keysym) {
     case XKB_KEY_m:
     case XKB_KEY_M:
