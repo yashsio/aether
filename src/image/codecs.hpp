@@ -1,6 +1,7 @@
 #pragma once
 
 #include "image/image.hpp"
+#include "image/limits.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -50,7 +51,9 @@ bool decode_gif_frames(const uint8_t* data, size_t size,
 // Union of all codec extensions, lower-case (for directory browsing).
 const std::vector<std::string>& browse_extensions();
 
-// Convenience: read a whole file. false on failure.
-bool read_file(const std::string& path, std::vector<uint8_t>* out, std::string* err);
+// Convenience: read a whole regular file. Fails (with *err set) if the file
+// cannot be read or is larger than max_bytes.
+bool read_file(const std::string& path, std::vector<uint8_t>* out, std::string* err,
+               size_t max_bytes = limits::kMaxFileBytes);
 
 } // namespace aether

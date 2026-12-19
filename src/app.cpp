@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <new>
 
 namespace fs = std::filesystem;
 
@@ -232,12 +233,19 @@ bool App::load_file(const std::string& path, bool rebuild_directory) {
     Image img;
     std::vector<AnimationFrame> frames;
     bool ok = false;
-    if (is_gif && decode_gif_frames(bytes.data(), bytes.size(), &frames, &err) && !frames.empty()) {
-        img = frames[0].img;
-        ok = true;
-    } else {
+    try {
+        if (is_gif && decode_gif_frames(bytes.data(), bytes.size(), &frames, &err) &&
+            !frames.empty()) {
+            img = frames[0].img;
+            ok = true;
+        } else {
+            frames.clear();
+            ok = decode_image(bytes.data(), bytes.size(), &img, &err) && !img.empty();
+        }
+    } catch (const std::bad_alloc&) {
         frames.clear();
-        ok = decode_image(bytes.data(), bytes.size(), &img, &err) && !img.empty();
+        err = "not enough memory to decode image";
+        ok = false;
     }
 
     if (!ok || img.empty()) {

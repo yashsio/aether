@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -93,10 +94,22 @@ Image decode_svg(const uint8_t* data, size_t size, std::string* err) {
     const std::unique_ptr<NSVGrasterizer, void (*)(NSVGrasterizer*)> guard(
         rast, nsvgDeleteRasterizer);
 
-    Image img = Image::create(w, h);
-    nsvgRasterize(rast, svg.get(), 0.0f, 0.0f, static_cast<float>(scale), img.px.data(),
-                  w, h, w * 4);
-    return img;
+    std::string reason;
+    if (!check_dimensions(w, h, limits::kMaxImagePixels, &reason, "SVG image")) {
+        if (err)
+            *err = reason;
+        return {};
+    }
+    try {
+        Image img = Image::create(w, h);
+        nsvgRasterize(rast, svg.get(), 0.0f, 0.0f, static_cast<float>(scale), img.px.data(),
+                      w, h, w * 4);
+        return img;
+    } catch (const std::bad_alloc&) {
+        if (err)
+            *err = "not enough memory to rasterize SVG";
+        return {};
+    }
 }
 
 } // namespace

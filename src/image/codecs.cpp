@@ -19,30 +19,54 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <limits>
+#include <new>
+#include <stdexcept>
 
 namespace aether {
 
 namespace {
 
 Image decode_stb(const uint8_t* data, size_t size, std::string* err) {
+    if (size == 0 || size > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        if (err)
+            *err = "file is too large";
+        return {};
+    }
     int w = 0, h = 0, comp = 0;
     if (!stbi_info_from_memory(data, static_cast<int>(size), &w, &h, &comp)) {
-        if (err && err->empty())
-            *err = "unrecognized image format";
+        // Not an stb-recognised format: leave *err untouched so another codec
+        // can report a specific reason (e.g. "too large" from WebP/SVG).
+        return {};
+    }
+    std::string reason;
+    if (!check_dimensions(w, h, limits::kMaxImagePixels, &reason, "image")) {
+        if (err)
+            *err = reason;
         return {};
     }
     int nch = 0;
     unsigned char* rgba = stbi_load_from_memory(data, static_cast<int>(size), &w, &h, &nch, 4);
     if (!rgba) {
-        if (err && err->empty())
-            *err = stbi_failure_reason() ? stbi_failure_reason() : "decode failed";
+        if (err) {
+            const char* why = stbi_failure_reason();
+            *err = (why && why[0]) ? why : "decode failed";
+        }
         return {};
     }
-    Image img = Image::create(w, h);
-    std::memcpy(img.px.data(), rgba, img.px.size());
-    stbi_image_free(rgba);
-    return img;
+    try {
+        Image img = Image::create(w, h);
+        std::memcpy(img.px.data(), rgba, img.px.size());
+        stbi_image_free(rgba);
+        return img;
+    } catch (const std::bad_alloc&) {
+        stbi_image_free(rgba);
+        if (err)
+            *err = "not enough memory to decode image";
+        return {};
+    }
 }
 
 std::vector<uint8_t> encode_png(const Image& img, std::string* err) {
@@ -141,12 +165,19 @@ bool decode_image(const uint8_t* data, size_t size, Image* out, std::string* err
         if (!c.decode)
             continue;
         std::string local;
-        Image img = c.decode(data, size, &local);
+        Image img;
+        try {
+            img = c.decode(data, size, &local);
+        } catch (const std::bad_alloc&) {
+            local = "not enough memory to decode image";
+        } catch (const std::length_error&) {
+            local = "image is too large to decode";
+        }
         if (!img.empty()) {
             *out = std::move(img);
             return true;
         }
-        if (err && err->empty())
+        if (err && err->empty() && !local.empty())
             *err = local;
     }
     if (err && err->empty())
@@ -156,7 +187,98 @@ bool decode_image(const uint8_t* data, size_t size, Image* out, std::string* err
 
 namespace {
 constexpr int kMinFrameMs = 10;
+
+// Walk the GIF block structure without decoding pixels to learn the logical
+// screen size and the frame count up front. Returns false for malformed or
+// non-GIF data. Stops counting once the frame budget is exceeded so a crafted
+// file cannot make the scan itself expensive.
+bool scan_gif(const uint8_t* data, size_t size, int* w, int* h, size_t* frames) {
+    if (size < 13)
+        return false;
+    if (std::memcmp(data, "GIF87a", 6) != 0 && std::memcmp(data, "GIF89a", 6) != 0)
+        return false;
+    *w = data[6] | (data[7] << 8);
+    *h = data[8] | (data[9] << 8);
+    size_t p = 13;
+    const unsigned char flags = data[10];
+    if (flags & 0x80) {
+        const size_t gct = 3ull * (1ull << ((flags & 7) + 1));
+        if (p + gct > size)
+            return false;
+        p += gct;
+    }
+    const auto skip_sub_blocks = [&]() -> bool {
+        while (p < size) {
+            const size_t len = data[p++];
+            if (len == 0)
+                return true;
+            if (p + len > size)
+                return false;
+            p += len;
+        }
+        return false;
+    };
+    size_t count = 0;
+    while (p < size) {
+        const uint8_t introducer = data[p++];
+        if (introducer == 0x3B) // trailer
+            break;
+        if (introducer == 0x21) { // extension
+            if (p >= size)
+                return false;
+            ++p; // label
+            if (!skip_sub_blocks())
+                return false;
+        } else if (introducer == 0x2C) { // image descriptor
+            if (p + 9 > size)
+                return false;
+            const unsigned char lflags = data[p + 8];
+            p += 9;
+            if (lflags & 0x80) {
+                const size_t lct = 3ull * (1ull << ((lflags & 7) + 1));
+                if (p + lct > size)
+                    return false;
+                p += lct;
+            }
+            if (p >= size)
+                return false;
+            ++p; // LZW minimum code size
+            if (!skip_sub_blocks())
+                return false;
+            if (++count > limits::kMaxAnimFrames)
+                break;
+        } else {
+            break; // malformed; let the decoder reject it
+        }
+    }
+    *frames = count;
+    return true;
 }
+
+bool check_anim_budget(int w, int h, size_t frames, std::string* err) {
+    std::string reason;
+    if (!check_dimensions(w, h, limits::kMaxImagePixels, &reason, "GIF")) {
+        if (err)
+            *err = reason;
+        return false;
+    }
+    if (frames > limits::kMaxAnimFrames) {
+        if (err)
+            *err = "GIF has too many frames (limit " +
+                   std::to_string(limits::kMaxAnimFrames) + ")";
+        return false;
+    }
+    const uint64_t total =
+        static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * static_cast<uint64_t>(frames);
+    if (frames > 0 && total > limits::kMaxAnimPixels) {
+        if (err)
+            *err = "GIF is too large (" + std::to_string(frames) + " frames of " +
+                   std::to_string(w) + "x" + std::to_string(h) + " exceed the decode limit)";
+        return false;
+    }
+    return true;
+}
+} // namespace
 
 bool decode_gif_frames(const uint8_t* data, size_t size,
                        std::vector<AnimationFrame>* out, std::string* err) {
@@ -164,12 +286,22 @@ bool decode_gif_frames(const uint8_t* data, size_t size,
         return false;
     out->clear();
 
+    int scan_w = 0, scan_h = 0;
+    size_t scan_frames = 0;
+    if (!scan_gif(data, size, &scan_w, &scan_h, &scan_frames)) {
+        if (err)
+            *err = "not a gif";
+        return false;
+    }
+    if (!check_anim_budget(scan_w, scan_h, scan_frames, err))
+        return false;
+
     int w = 0, h = 0, frames = 0, comp = 0;
     int* delays = nullptr;
     unsigned char* pixels =
         stbi_load_gif_from_memory(data, static_cast<int>(size), &delays, &w, &h, &frames, &comp, 4);
     if (!pixels || frames <= 0 || w <= 0 || h <= 0) {
-        if (err && err->empty()) {
+        if (err) {
             const char* reason = stbi_failure_reason();
             *err = (reason && reason[0]) ? reason : "not a gif";
         }
@@ -179,16 +311,32 @@ bool decode_gif_frames(const uint8_t* data, size_t size,
             stbi_image_free(delays);
         return false;
     }
+    if (!check_anim_budget(w, h, static_cast<size_t>(frames), err)) {
+        stbi_image_free(pixels);
+        if (delays)
+            stbi_image_free(delays);
+        return false;
+    }
 
     const size_t stride = static_cast<size_t>(w) * h * 4;
-    out->reserve(static_cast<size_t>(frames));
-    for (int i = 0; i < frames; ++i) {
-        AnimationFrame f;
-        f.img = Image::create(w, h);
-        std::memcpy(f.img.px.data(), pixels + static_cast<size_t>(i) * stride, stride);
-        const int raw = delays ? delays[i] : 100;
-        f.delay_ms = std::max(kMinFrameMs, raw); // GIF delay is 1/100 s, stb gives ms
-        out->push_back(std::move(f));
+    try {
+        out->reserve(static_cast<size_t>(frames));
+        for (int i = 0; i < frames; ++i) {
+            AnimationFrame f;
+            f.img = Image::create(w, h);
+            std::memcpy(f.img.px.data(), pixels + static_cast<size_t>(i) * stride, stride);
+            const int raw = delays ? delays[i] : 100;
+            f.delay_ms = std::max(kMinFrameMs, raw); // stb reports ms
+            out->push_back(std::move(f));
+        }
+    } catch (const std::bad_alloc&) {
+        out->clear();
+        stbi_image_free(pixels);
+        if (delays)
+            stbi_image_free(delays);
+        if (err)
+            *err = "not enough memory to decode GIF";
+        return false;
     }
 
     stbi_image_free(pixels);
@@ -221,17 +369,51 @@ const std::vector<std::string>& browse_extensions() {
     return exts;
 }
 
-bool read_file(const std::string& path, std::vector<uint8_t>* out, std::string* err) {
+bool read_file(const std::string& path, std::vector<uint8_t>* out, std::string* err,
+               size_t max_bytes) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) {
+        if (err)
+            *err = "cannot open " + path;
+        return false;
+    }
+    const uintmax_t file_size = fs::file_size(path, ec);
+    if (ec) {
+        if (err)
+            *err = "cannot read " + path;
+        return false;
+    }
+    if (file_size > max_bytes) {
+        if (err)
+            *err = "file is too large (" + std::to_string(file_size) + " bytes, limit " +
+                   std::to_string(max_bytes) + ")";
+        return false;
+    }
+
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) {
         if (err)
             *err = "cannot open " + path;
         return false;
     }
-    const std::streamsize size = f.tellg();
+    const std::streamoff end = f.tellg();
+    if (end < 0) {
+        if (err)
+            *err = "cannot read " + path;
+        return false;
+    }
+    const size_t size = static_cast<size_t>(end);
+    if (size > max_bytes) {
+        if (err)
+            *err = "file is too large";
+        return false;
+    }
+    out->resize(size);
     f.seekg(0);
-    out->resize(static_cast<size_t>(size));
-    if (size > 0 && !f.read(reinterpret_cast<char*>(out->data()), size)) {
+    if (size > 0 && !f.read(reinterpret_cast<char*>(out->data()),
+                            static_cast<std::streamsize>(size))) {
+        out->clear();
         if (err)
             *err = "read error: " + path;
         return false;

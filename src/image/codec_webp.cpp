@@ -5,6 +5,7 @@
 
 #include <cstring>
 #include <limits>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -15,18 +16,16 @@ namespace {
 Image decode_webp(const uint8_t* data, size_t size, std::string* err) {
     WebPBitstreamFeatures features;
     if (WebPGetFeatures(data, size, &features) != VP8_STATUS_OK) {
-        if (err && err->empty())
-            *err = "invalid webp";
+        // Not WebP data: leave *err untouched for the next codec / fallback.
         return {};
     }
-    if (features.width <= 0 || features.height <= 0)
+    std::string reason;
+    if (!check_dimensions(features.width, features.height, limits::kMaxImagePixels, &reason,
+                          "WebP image")) {
+        if (err)
+            *err = reason;
         return {};
-
-    // Guard the width * height * 4 arithmetic before allocating.
-    const size_t pixels =
-        static_cast<size_t>(features.width) * static_cast<size_t>(features.height);
-    if (pixels > std::numeric_limits<size_t>::max() / 4)
-        return {};
+    }
 
     int w = 0, h = 0;
     uint8_t* rgba = WebPDecodeRGBA(data, size, &w, &h);
@@ -36,10 +35,17 @@ Image decode_webp(const uint8_t* data, size_t size, std::string* err) {
         return {};
     }
 
-    Image img = Image::create(w, h);
-    std::memcpy(img.px.data(), rgba, img.px.size());
-    WebPFree(rgba);
-    return img;
+    try {
+        Image img = Image::create(w, h);
+        std::memcpy(img.px.data(), rgba, img.px.size());
+        WebPFree(rgba);
+        return img;
+    } catch (const std::bad_alloc&) {
+        WebPFree(rgba);
+        if (err)
+            *err = "not enough memory to decode WebP image";
+        return {};
+    }
 }
 
 std::vector<uint8_t> encode_webp(const Image& img, std::string* err) {

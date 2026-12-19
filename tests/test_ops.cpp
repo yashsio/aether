@@ -255,6 +255,124 @@ void test_read_file() {
     std::string err;
     CHECK(!aether::read_file("aether_definitely_missing_file.png", &bytes, &err));
     CHECK(!err.empty());
+
+    // A size cap rejects before allocating the whole file.
+    const char* path = "aether_test_limits.bin";
+    {
+        FILE* f = std::fopen(path, "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            const unsigned char data[32] = {};
+            std::fwrite(data, 1, sizeof(data), f);
+            std::fclose(f);
+        }
+    }
+    err.clear();
+    CHECK(!aether::read_file(path, &bytes, &err, 8));
+    CHECK(!err.empty() && err.find("too large") != std::string::npos);
+    err.clear();
+    CHECK(aether::read_file(path, &bytes, &err));
+    CHECK(bytes.size() == 32);
+    std::remove(path);
+
+    // Directories are rejected cleanly.
+    err.clear();
+    CHECK(!aether::read_file(".", &bytes, &err));
+    CHECK(!err.empty());
+}
+
+uint32_t png_crc32(const uint8_t* data, size_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; ++i) {
+        c ^= data[i];
+        for (int k = 0; k < 8; ++k)
+            c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+void put_be32(std::vector<uint8_t>& v, uint32_t x) {
+    v.push_back(static_cast<uint8_t>(x >> 24));
+    v.push_back(static_cast<uint8_t>(x >> 16));
+    v.push_back(static_cast<uint8_t>(x >> 8));
+    v.push_back(static_cast<uint8_t>(x));
+}
+
+// A PNG header that declares 18000x18000 (324 MP, above the 100 MP limit)
+// but is only ~70 bytes on disk.
+std::vector<uint8_t> huge_png_header() {
+    std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    std::vector<uint8_t> ihdr = {'I', 'H', 'D', 'R'};
+    put_be32(ihdr, 18000);
+    put_be32(ihdr, 18000);
+    ihdr.push_back(8); // bit depth
+    ihdr.push_back(2); // colour type: truecolour
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    put_be32(png, 13);
+    png.insert(png.end(), ihdr.begin(), ihdr.end());
+    put_be32(png, png_crc32(ihdr.data(), ihdr.size()));
+    const std::vector<uint8_t> idat = {'I', 'D', 'A', 'T'};
+    put_be32(png, 0);
+    png.insert(png.end(), idat.begin(), idat.end());
+    put_be32(png, png_crc32(idat.data(), idat.size()));
+    const std::vector<uint8_t> iend = {'I', 'E', 'N', 'D'};
+    put_be32(png, 0);
+    png.insert(png.end(), iend.begin(), iend.end());
+    put_be32(png, png_crc32(iend.data(), iend.size()));
+    return png;
+}
+
+void test_decode_limits() {
+    using namespace aether;
+    std::string err;
+    CHECK(aether::check_dimensions(100, 100, 10000, &err));
+    CHECK(!aether::check_dimensions(0, 100, 10000, &err));
+    CHECK(!aether::check_dimensions(-1, 100, 10000, &err));
+    CHECK(!aether::check_dimensions(100, 100, 9999, &err));
+    CHECK(!aether::check_dimensions(40000, 1, 1000000000ull, &err));
+    err.clear();
+    CHECK(err.empty());
+
+    // PNG header declaring an absurd size is rejected before allocation.
+    const std::vector<uint8_t> png = huge_png_header();
+    Image img;
+    err.clear();
+    CHECK(!aether::decode_image(png.data(), png.size(), &img, &err));
+    if (err.find("too large") == std::string::npos)
+        std::fprintf(stderr, "unexpected png error: %s\n", err.c_str());
+    CHECK(err.find("too large") != std::string::npos);
+    CHECK(img.empty());
+
+    // GIF with absurd logical screen dimensions is rejected.
+    std::vector<uint8_t> gif = {'G', 'I', 'F', '8', '9', 'a'};
+    gif.push_back(0x60); // 60000 low
+    gif.push_back(0xEA); // 60000 high
+    gif.push_back(0x60);
+    gif.push_back(0xEA);
+    gif.push_back(0x00); // packed flags: no global table
+    gif.push_back(0x00);
+    gif.push_back(0x00);
+    gif.push_back(0x3B);
+    std::vector<AnimationFrame> frames;
+    err.clear();
+    CHECK(!aether::decode_gif_frames(gif.data(), gif.size(), &frames, &err));
+    CHECK(err.find("too large") != std::string::npos);
+
+    // More frames than the animation budget allows.
+    std::vector<uint8_t> many = {'G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0, 0, 0, 0};
+    for (size_t i = 0; i <= limits::kMaxAnimFrames; ++i) {
+        many.push_back(0x2C); // image descriptor
+        for (int k = 0; k < 9; ++k)
+            many.push_back(0);
+        many.push_back(2); // LZW min code size
+        many.push_back(0); // empty sub-block terminator
+    }
+    many.push_back(0x3B);
+    err.clear();
+    CHECK(!aether::decode_gif_frames(many.data(), many.size(), &frames, &err));
+    CHECK(err.find("too many frames") != std::string::npos);
 }
 
 void test_svg_decode() {
@@ -392,6 +510,7 @@ int main() {
     test_decode_gif_frames();
     test_svg_decode();
     test_read_file();
+    test_decode_limits();
     test_render_is_opaque();
     if (g_failures) {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);
