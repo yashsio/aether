@@ -80,7 +80,7 @@ file(WRITE "${GEN_DIR}/font_data.hpp"
 
 option(AETHER_WEBP "Enable WebP support" ON)
 option(AETHER_WEBP_SYSTEM "Use the system libwebp instead of downloading it" OFF)
-option(AETHER_GL "Enable the optional EGL/GLES2 renderer (falls back to wl_shm)" OFF)
+option(AETHER_GL "Use the EGL/GLES2 renderer when available (falls back to wl_shm)" ON)
 
 add_library(aether_core STATIC
     src/image/codecs.cpp
@@ -146,10 +146,15 @@ target_link_libraries(aether PRIVATE aether_core PkgConfig::WAYLAND PkgConfig::W
 target_compile_definitions(aether PRIVATE AETHER_VERSION="${PROJECT_VERSION}")
 
 if(AETHER_GL)
-    pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl glesv2 wayland-egl)
-    target_sources(aether PRIVATE src/platform/gl_renderer.cpp)
-    target_compile_definitions(aether PRIVATE AETHER_GL=1)
-    target_link_libraries(aether PRIVATE PkgConfig::EGL)
+    pkg_check_modules(EGL QUIET IMPORTED_TARGET egl glesv2 wayland-egl)
+    if(EGL_FOUND)
+        target_sources(aether PRIVATE src/platform/gl_renderer.cpp)
+        target_compile_definitions(aether PRIVATE AETHER_GL=1)
+        target_link_libraries(aether PRIVATE PkgConfig::EGL)
+        message(STATUS "GPU rendering: EGL/GLES2 enabled (runtime fallback: wl_shm)")
+    else()
+        message(STATUS "GPU rendering: EGL/GLES2 not found; building the wl_shm CPU renderer")
+    endif()
 endif()
 
 install(TARGETS aether RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

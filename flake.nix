@@ -18,10 +18,10 @@
         buildInputs = with pkgs; [ wayland libxkbcommon libffi libwebp libglvnd mesa ];
         cmakeBuildType = "Release";
         # FetchContent needs the network, which the Nix sandbox lacks.
-        # Dynamic builds include the optional EGL/GLES2 backend (which falls
-        # back to wl_shm when no EGL implementation is available).
+        # The dynamic build enables EGL/GLES2 by default when found; static
+        # binaries explicitly stay on the CPU/wl_shm path.
         cmakeFlags = [ "-DAETHER_WEBP_SYSTEM=ON" ]
-          ++ pkgs.lib.optional (!pkgs.stdenv.hostPlatform.isStatic) "-DAETHER_GL=ON";
+          ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isStatic "-DAETHER_GL=OFF";
         doCheck = true;
       };
     in
