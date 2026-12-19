@@ -1,5 +1,8 @@
 #include "image/codecs.hpp"
 
+#include "image/exif.hpp"
+#include "image/ops.hpp"
+
 // stb is third-party code; keep -Wall -Wextra noise out of our build.
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -174,6 +177,9 @@ bool decode_image(const uint8_t* data, size_t size, Image* out, std::string* err
             local = "image is too large to decode";
         }
         if (!img.empty()) {
+            const int orientation = exif_orientation(data, size);
+            if (orientation > 1)
+                img = orient_image(img, orientation);
             *out = std::move(img);
             return true;
         }

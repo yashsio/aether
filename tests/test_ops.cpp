@@ -3,6 +3,7 @@
 #include "image/directory.hpp"
 #include "image/image.hpp"
 #include "image/ops.hpp"
+#include "image/exif.hpp"
 #include "render/render.hpp"
 #include "text/text.hpp"
 #include "image/trash.hpp"
@@ -353,6 +354,94 @@ std::vector<uint8_t> huge_png_header() {
     return png;
 }
 
+// Build a TIFF/Exif blob carrying just an Orientation tag (little endian).
+std::vector<uint8_t> tiff_orientation(int orientation) {
+    return {'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0,
+            1, 0, 0, 0, static_cast<uint8_t>(orientation), 0, 0, 0, 0, 0, 0, 0};
+}
+
+void test_exif_orientation() {
+    using namespace aether;
+    Image row = Image::create(2, 1);
+    put(row, 0, 0, 200, 10, 10, 255);
+    put(row, 1, 0, 10, 10, 200, 255);
+    uint8_t p[4];
+
+    // Direct transforms: 90 CW puts the left pixel on top.
+    Image cw = orient_image(row, 6);
+    CHECK(cw.w == 1 && cw.h == 2);
+    get(cw, 0, 0, p);
+    CHECK(p[0] > 150 && p[2] < 100);
+    get(cw, 0, 1, p);
+    CHECK(p[2] > 150 && p[0] < 100);
+
+    // JPEG with APP1 Exif orientation=6 is decoded upright.
+    const Codec* jpg = codec_for_extension("jpg");
+    CHECK(jpg && jpg->encode);
+    if (jpg && jpg->encode) {
+        std::string err;
+        const std::vector<uint8_t> raw = jpg->encode(row, &err);
+        CHECK(!raw.empty());
+        const std::vector<uint8_t> tiff = tiff_orientation(6);
+        std::vector<uint8_t> seg = {0xFF, 0xE1, 0, 0};
+        const size_t len = 2 + 6 + tiff.size();
+        seg[2] = static_cast<uint8_t>(len >> 8);
+        seg[3] = static_cast<uint8_t>(len & 0xFF);
+        seg.push_back('E'); seg.push_back('x'); seg.push_back('i'); seg.push_back('f');
+        seg.push_back(0); seg.push_back(0);
+        seg.insert(seg.end(), tiff.begin(), tiff.end());
+        std::vector<uint8_t> with_exif;
+        with_exif.push_back(raw[0]);
+        with_exif.push_back(raw[1]);
+        with_exif.insert(with_exif.end(), seg.begin(), seg.end());
+        with_exif.insert(with_exif.end(), raw.begin() + 2, raw.end());
+
+        CHECK(exif_orientation(with_exif.data(), with_exif.size()) == 6);
+        CHECK(exif_orientation(raw.data(), raw.size()) == 1);
+        Image out;
+        err.clear();
+        CHECK(decode_image(with_exif.data(), with_exif.size(), &out, &err));
+        CHECK(out.w == 1 && out.h == 2);
+        if (out.w == 1 && out.h == 2) {
+            get(out, 0, 0, p);
+            CHECK(p[0] > p[2]);
+            get(out, 0, 1, p);
+            CHECK(p[2] > p[0]);
+        }
+    }
+
+    // PNG eXIf chunk after IHDR is honoured too.
+    const Codec* png = codec_for_extension("png");
+    CHECK(png && png->encode);
+    if (png && png->encode) {
+        std::string err;
+        const std::vector<uint8_t> raw = png->encode(row, &err);
+        CHECK(raw.size() > 33);
+        const std::vector<uint8_t> tiff = tiff_orientation(6);
+        std::vector<uint8_t> chunk;
+        put_be32(chunk, static_cast<uint32_t>(tiff.size()));
+        const char type[4] = {'e', 'X', 'I', 'f'};
+        chunk.insert(chunk.end(), type, type + 4);
+        chunk.insert(chunk.end(), tiff.begin(), tiff.end());
+        put_be32(chunk, png_crc32(chunk.data() + 4, 4 + tiff.size()));
+        std::vector<uint8_t> with_exif;
+        with_exif.insert(with_exif.end(), raw.begin(), raw.begin() + 33); // sig + IHDR
+        with_exif.insert(with_exif.end(), chunk.begin(), chunk.end());
+        with_exif.insert(with_exif.end(), raw.begin() + 33, raw.end());
+        CHECK(exif_orientation(with_exif.data(), with_exif.size()) == 6);
+        Image out;
+        err.clear();
+        CHECK(decode_image(with_exif.data(), with_exif.size(), &out, &err));
+        CHECK(out.w == 1 && out.h == 2);
+        if (out.w == 1 && out.h == 2) {
+            get(out, 0, 0, p);
+            CHECK(p[0] > 150 && p[2] < 100);
+            get(out, 0, 1, p);
+            CHECK(p[2] > 150 && p[0] < 100);
+        }
+    }
+}
+
 void test_trash() {
     namespace fs = std::filesystem;
     const fs::path data_home = fs::absolute("aether_test_trash_data");
@@ -588,6 +677,7 @@ int main() {
     test_decode_gif_frames();
     test_svg_decode();
     test_read_file();
+    test_exif_orientation();
     test_trash();
     test_decode_limits();
     test_render_is_opaque();

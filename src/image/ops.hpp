@@ -15,6 +15,10 @@ std::vector<Image> build_mips(const Image& src);
 // Pure pixel transpose, lossless.
 Image rotate_quarters(const Image& src, int quarter_turns);
 
+// Apply an EXIF orientation (1..8) so the pixels are upright. Values
+// outside 2..8 are treated as 1 (a plain copy).
+Image orient_image(const Image& src, int orientation);
+
 // Encode `img` to `path` using the codec for `path`'s extension.
 // Returns false (with *err set) if the extension has no encoder.
 bool save_image(const std::string& path, const Image& img, std::string* err);

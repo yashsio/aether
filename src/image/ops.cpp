@@ -74,6 +74,36 @@ Image rotate_quarters(const Image& src, int quarter_turns) {
     return dst;
 }
 
+Image orient_image(const Image& src, int orientation) {
+    if (src.empty() || orientation <= 1 || orientation > 8)
+        return src;
+    const int W = src.w, H = src.h;
+    const bool swapped = orientation >= 5;
+    Image dst = Image::create(swapped ? H : W, swapped ? W : H);
+    for (int y = 0; y < dst.h; ++y) {
+        uint8_t* o = dst.row(y);
+        for (int x = 0; x < dst.w; ++x) {
+            int sx, sy;
+            switch (orientation) {
+            case 2: sx = W - 1 - x; sy = y; break;           // mirror horizontal
+            case 3: sx = W - 1 - x; sy = H - 1 - y; break;   // rotate 180
+            case 4: sx = x; sy = H - 1 - y; break;           // mirror vertical
+            case 5: sx = y; sy = x; break;                   // transpose
+            case 6: sx = y; sy = H - 1 - x; break;           // rotate 90 CW
+            case 7: sx = W - 1 - y; sy = H - 1 - x; break;   // transverse
+            case 8: sx = W - 1 - y; sy = x; break;           // rotate 270 CW
+            default: sx = x; sy = y; break;
+            }
+            const uint8_t* p = src.row(sy) + sx * 4;
+            o[x * 4 + 0] = p[0];
+            o[x * 4 + 1] = p[1];
+            o[x * 4 + 2] = p[2];
+            o[x * 4 + 3] = p[3];
+        }
+    }
+    return dst;
+}
+
 bool save_image(const std::string& path, const Image& img, std::string* err) {
     namespace fs = std::filesystem;
     const fs::path p(path);

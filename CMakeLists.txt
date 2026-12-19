@@ -59,6 +59,7 @@ add_library(aether_core STATIC
     src/image/codecs.cpp
     src/image/codec_svg.cpp
     src/image/ops.cpp
+    src/image/exif.cpp
     src/image/trash.cpp
     src/image/directory.cpp
     src/text/text.cpp
