@@ -69,6 +69,7 @@ private:
     static void handle_surface_preferred_scale(void* data, wl_surface* surface, int32_t scale);
     static void handle_surface_preferred_transform(void* data, wl_surface* surface,
                                                    uint32_t transform);
+    static void handle_frame_done(void* data, wl_callback* callback, uint32_t time);
 
     void recompute_scale();
 
@@ -89,6 +90,8 @@ private:
     std::set<wl_output*> mEnteredOutputs;
 
     ShmPool* mPool = nullptr;
+    wl_callback* mFrameCallback = nullptr;
+    bool mFrameReady = true; // no frame callback outstanding
     int mWakeFd = -1;
     bool mResizePending = false; // size changed since last commit
 };

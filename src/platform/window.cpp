@@ -54,6 +54,8 @@ Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) 
 }
 
 Window::~Window() {
+    if (mFrameCallback)
+        wl_callback_destroy(mFrameCallback);
     if (mWakeFd >= 0)
         ::close(mWakeFd);
     if (mPool)
@@ -94,6 +96,10 @@ bool Window::flush() {
 bool Window::render(const std::function<void(uint32_t*, int, int)>& compose) {
     if (!mConfigured || !mPool || mWidth <= 0 || mHeight <= 0)
         return false;
+    // Pace commits to the compositor's frame callbacks (one frame in flight)
+    // so animation/input redraws never outrun the display refresh.
+    if (!mFrameReady)
+        return false;
     const int bw = mWidth * mScale;
     const int bh = mHeight * mScale;
 
@@ -116,9 +122,23 @@ bool Window::render(const std::function<void(uint32_t*, int, int)>& compose) {
         wl_surface_damage_buffer(mSurface, 0, 0, slot->w, slot->h);
     else
         wl_surface_damage(mSurface, 0, 0, mWidth, mHeight);
+    static const wl_callback_listener frame_listener = {handle_frame_done};
+    mFrameCallback = wl_surface_frame(mSurface);
+    if (mFrameCallback) {
+        mFrameReady = false;
+        wl_callback_add_listener(mFrameCallback, &frame_listener, this);
+    }
     wl_surface_commit(mSurface);
     flush();
     return true;
+}
+
+void Window::handle_frame_done(void* data, wl_callback* callback, uint32_t) {
+    auto* self = static_cast<Window*>(data);
+    wl_callback_destroy(callback);
+    if (self->mFrameCallback == callback)
+        self->mFrameCallback = nullptr;
+    self->mFrameReady = true;
 }
 
 void Window::handle_wm_ping(void* data, xdg_wm_base* wm_base, uint32_t serial) {
