@@ -3,6 +3,7 @@
 #include "font_data.hpp" // generated from assets/font-subset.ttf
 #include "image/directory.hpp"
 #include "image/ops.hpp"
+#include "image/trash.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -303,11 +304,12 @@ void App::delete_current() {
         return;
     const std::string name = filename_of(path);
 
-    std::error_code ec;
-    if (!fs::remove(path, ec) || ec) {
-        set_status("Failed to delete \"" + name + "\"");
+    std::string terr;
+    if (!move_to_trash(path, &terr)) {
+        set_status("Failed to delete \"" + name + "\": " + terr);
         return;
     }
+    set_status("Moved \"" + name + "\" to Trash");
 
     mFiles.erase(mFiles.begin() + mCurrent);
     if (mFiles.empty()) {

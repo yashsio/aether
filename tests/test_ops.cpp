@@ -5,11 +5,14 @@
 #include "image/ops.hpp"
 #include "render/render.hpp"
 #include "text/text.hpp"
+#include "image/trash.hpp"
 
 #include <sys/stat.h>
 
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -350,6 +353,55 @@ std::vector<uint8_t> huge_png_header() {
     return png;
 }
 
+void test_trash() {
+    namespace fs = std::filesystem;
+    const fs::path data_home = fs::absolute("aether_test_trash_data");
+    fs::remove_all(data_home);
+    std::string old_env;
+    const char* prev = std::getenv("XDG_DATA_HOME");
+    const bool had_env = prev != nullptr;
+    if (had_env)
+        old_env = prev;
+    ::setenv("XDG_DATA_HOME", data_home.c_str(), 1);
+
+    const char* src_path = "aether_test_trash_src.png";
+    {
+        FILE* f = std::fopen(src_path, "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            std::fwrite("trash-me", 1, 8, f);
+            std::fclose(f);
+        }
+    }
+    std::string err;
+    CHECK(aether::move_to_trash(src_path, &err));
+    CHECK(!fs::exists(src_path));
+    const fs::path trashed = data_home / "Trash" / "files" / "aether_test_trash_src.png";
+    CHECK(fs::exists(trashed));
+    const fs::path info = data_home / "Trash" / "info" / "aether_test_trash_src.png.trashinfo";
+    CHECK(fs::exists(info));
+    std::vector<uint8_t> info_bytes;
+    CHECK(aether::read_file(info.string(), &info_bytes, &err));
+    const std::string info_text(info_bytes.begin(), info_bytes.end());
+    CHECK(info_text.find("[Trash Info]") == 0);
+    CHECK(info_text.find("Path=") != std::string::npos);
+    CHECK(info_text.find("DeletionDate=") != std::string::npos);
+    std::vector<uint8_t> trashed_bytes;
+    CHECK(aether::read_file(trashed.string(), &trashed_bytes, &err));
+    CHECK(std::string(trashed_bytes.begin(), trashed_bytes.end()) == "trash-me");
+
+    // Missing source fails without creating anything and reports an error.
+    err.clear();
+    CHECK(!aether::move_to_trash("aether_definitely_missing_src.png", &err));
+    CHECK(!err.empty());
+
+    fs::remove_all(data_home);
+    if (had_env)
+        ::setenv("XDG_DATA_HOME", old_env.c_str(), 1);
+    else
+        ::unsetenv("XDG_DATA_HOME");
+}
+
 void test_decode_limits() {
     using namespace aether;
     std::string err;
@@ -536,6 +588,7 @@ int main() {
     test_decode_gif_frames();
     test_svg_decode();
     test_read_file();
+    test_trash();
     test_decode_limits();
     test_render_is_opaque();
     if (g_failures) {
