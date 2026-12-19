@@ -11,6 +11,7 @@ size_t LoadedImage::bytes() const {
     size_t n = still.px.size();
     for (const AnimationFrame& f : frames)
         n += f.img.px.size();
+    n += svg.size();
     return n;
 }
 
@@ -27,6 +28,7 @@ bool load_image_file(const std::string& path, LoadedImage* out, std::string* err
         return false;
     }
 
+    const bool svg_source = is_svg_data(bytes.data(), bytes.size());
     std::vector<AnimationFrame> frames;
     Image img;
     bool ok = false;
@@ -74,6 +76,8 @@ bool load_image_file(const std::string& path, LoadedImage* out, std::string* err
     }
     out->still = std::move(img);
     out->frames.clear();
+    if (svg_source)
+        out->svg = std::move(bytes);
     return true;
 }
 

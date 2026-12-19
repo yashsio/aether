@@ -583,7 +583,20 @@ void test_svg_decode() {
     CHECK(aether::decode_image(reinterpret_cast<const uint8_t*>(huge.data()), huge.size(),
                                &big, &err));
     CHECK(big.w == 4096 && big.h == 1);
+    Image capped;
+    err.clear();
+    CHECK(aether::rasterize_svg(reinterpret_cast<const uint8_t*>(huge.data()), huge.size(),
+                                8.0, &capped, &err));
+    CHECK(capped.w == 4096 && capped.h == 1);
 
+    // Explicit re-rasterization scales the vector beyond its natural size
+    // (and is still bounded by the 4096 px raster cap).
+    CHECK(aether::is_svg_data(reinterpret_cast<const uint8_t*>(svg.data()), svg.size()));
+    Image sharp;
+    err.clear();
+    CHECK(aether::rasterize_svg(reinterpret_cast<const uint8_t*>(svg.data()), svg.size(), 4.0,
+                                &sharp, &err));
+    CHECK(sharp.w == 32 && sharp.h == 16);
     // Non-SVG text is rejected by the sniff, not misparsed into a blank image.
     const std::string html = "<html><body>hello</body></html>";
     Image out;
@@ -591,6 +604,23 @@ void test_svg_decode() {
     CHECK(!aether::decode_image(reinterpret_cast<const uint8_t*>(html.data()), html.size(),
                                 &out, &err));
     CHECK(!err.empty());
+
+    // The loader retains the vector source for later re-rasterization.
+    const char* path = "aether_test_vector.svg";
+    {
+        FILE* f = std::fopen(path, "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            std::fwrite(svg.data(), 1, svg.size(), f);
+            std::fclose(f);
+        }
+    }
+    aether::LoadedImage loaded;
+    err.clear();
+    CHECK(aether::load_image_file(path, &loaded, &err));
+    CHECK(loaded.svg.size() == svg.size());
+    CHECK(loaded.still.w == 8 && loaded.still.h == 4);
+    std::remove(path);
 }
 
 void test_decode_gif_frames() {

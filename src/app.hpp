@@ -88,6 +88,7 @@ private:
     const Image& source_image() const;
     const Image& display_image() const;
     bool has_animation() const;
+    void maybe_reraster_svg();
 
     // async decode / cache
     struct CacheEntry {
@@ -111,6 +112,9 @@ private:
     // res). The full-res image is either the loaded still/frame or mRotated.
     std::vector<Image> mMips;
     Image mRotated; // rotated copy while mRotation != 0
+    Image mSvgSharp; // higher-resolution SVG raster for the current zoom
+    double mSvgRasterScale = 1.0;
+    bool mSvgRerastering = false;
     size_t mAnimIndex = 0;
     int64_t mAnimNextMs = -1;
     std::vector<std::string> mFiles;

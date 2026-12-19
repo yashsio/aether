@@ -97,7 +97,47 @@ const Image& App::source_image() const {
         return kEmpty;
     if (has_animation() && mAnimIndex < mLoaded->frames.size())
         return mLoaded->frames[mAnimIndex].img;
+    if (!mSvgSharp.empty())
+        return mSvgSharp;
     return mLoaded->still;
+}
+
+void App::maybe_reraster_svg() {
+    if (mSvgRerastering || !mLoaded || mLoaded->svg.empty())
+        return;
+    const double bs = mHost.buffer_scale_exact();
+    if (!(bs > 0.0) || !(mScale > 0.0))
+        return;
+    const double desired = std::max(1.0, mScale * bs);
+    if (desired <= mSvgRasterScale * 1.5)
+        return;
+    mSvgRerastering = true;
+    Image sharp;
+    std::string err;
+    const bool ok = rasterize_svg(mLoaded->svg.data(), mLoaded->svg.size(), desired, &sharp,
+                                  &err);
+    if (!ok || sharp.empty()) {
+        mSvgRerastering = false;
+        mSvgRasterScale = desired; // don't repeatedly retry on every tick
+        return;
+    }
+    const Image& cur = source_image();
+    const uint64_t new_px = static_cast<uint64_t>(sharp.w) * sharp.h;
+    const uint64_t old_px = static_cast<uint64_t>(cur.w) * cur.h;
+    mSvgRasterScale = desired;
+    if (new_px <= old_px) {
+        mSvgRerastering = false;
+        return; // already at the raster cap
+    }
+    mSvgSharp = std::move(sharp);
+    rebuild_display();
+    if (mFitMode)
+        fit_now();
+    else {
+        clamp_offsets();
+        mHost.invalidate();
+    }
+    mSvgRerastering = false;
 }
 
 const Image& App::display_image() const {
@@ -115,6 +155,7 @@ void App::fit_now() {
     mScale = std::min(sw, sh);
     center_image();
     mFitMode = true;
+    maybe_reraster_svg();
     mHost.invalidate();
 }
 
@@ -122,6 +163,7 @@ void App::reset_1to1() {
     mScale = 1.0;
     center_image();
     mFitMode = false;
+    maybe_reraster_svg();
     mHost.invalidate();
 }
 
@@ -176,6 +218,7 @@ void App::zoom_to(double next) {
     mScale = next;
     clamp_offsets();
     mFitMode = false;
+    maybe_reraster_svg();
     mHost.invalidate();
 }
 
@@ -336,6 +379,8 @@ void App::install_loaded(const std::shared_ptr<const LoadedImage>& loaded) {
     mLoaded = loaded;
     mAnimIndex = 0;
     mRotated = Image{};
+    mSvgSharp = Image{};
+    mSvgRasterScale = 1.0;
     if (has_animation())
         mAnimNextMs = now_ms() + mLoaded->frames[0].delay_ms;
     else
@@ -356,6 +401,8 @@ void App::install_loaded(const std::shared_ptr<const LoadedImage>& loaded) {
 void App::handle_load_failure(const std::string& path, const std::string& err) {
     mLoaded.reset();
     mRotated = Image{};
+    mSvgSharp = Image{};
+    mSvgRasterScale = 1.0;
     mMips.clear();
     mAnimIndex = 0;
     mAnimNextMs = -1;
@@ -540,6 +587,8 @@ void App::delete_current() {
         mMips.clear();
         mLoaded.reset();
         mRotated = Image{};
+        mSvgSharp = Image{};
+        mSvgRasterScale = 1.0;
         mAnimIndex = 0;
         mAnimNextMs = -1;
         mCurrent = -1;
@@ -623,6 +672,8 @@ void App::save_rotation() {
 void App::on_configure(int, int) {
     if (mFitMode)
         fit_now();
+    else
+        maybe_reraster_svg();
     mHost.invalidate();
 }
 
@@ -794,12 +845,14 @@ void App::on_pinch_update(double focal_x, double focal_y, double scale) {
     mScale = next;
     clamp_offsets();
     mFitMode = false;
+    maybe_reraster_svg();
     mHost.invalidate();
 }
 
 void App::on_pinch_end() {
     mPinchActive = false;
     mPinchAnchored = false;
+    maybe_reraster_svg();
 }
 
 // --- text overlays ---------------------------------------------------------

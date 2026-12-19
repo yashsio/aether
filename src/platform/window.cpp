@@ -250,6 +250,8 @@ void Window::handle_surface_preferred_scale(void* data, wl_surface*, int32_t sca
         self->mScale = scale;
         self->mFracScale = static_cast<uint32_t>(scale) * 120;
         self->mDirty = true;
+        if (self->mConfigured && self->mEvents)
+            self->mEvents->on_configure(self->mWidth, self->mHeight);
     }
 }
 
@@ -262,6 +264,8 @@ void Window::handle_fractional_scale(void* data, wp_fractional_scale_v1*,
         return;
     self->mFracScale = scale_120ths;
     self->mDirty = true;
+    if (self->mConfigured && self->mEvents)
+        self->mEvents->on_configure(self->mWidth, self->mHeight);
 }
 
 void Window::recompute_scale() {
@@ -273,6 +277,8 @@ void Window::recompute_scale() {
         if (mFractional)
             mFracScale = static_cast<uint32_t>(scale) * 120;
         mDirty = true;
+        if (mConfigured && mEvents)
+            mEvents->on_configure(mWidth, mHeight);
     }
 }
 

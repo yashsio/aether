@@ -14,8 +14,11 @@ namespace aether {
 struct LoadedImage {
     Image still;
     std::vector<AnimationFrame> frames;
+    // Original SVG document, retained so the app can re-rasterize when
+    // zoomed past the initial raster resolution.
+    std::vector<uint8_t> svg;
 
-    // Approximate resident bytes of the decoded pixels.
+    // Approximate resident bytes of the decoded pixels and source SVG.
     size_t bytes() const;
 };
 

@@ -48,6 +48,14 @@ const Codec* codec_for_extension(std::string_view ext);
 bool decode_gif_frames(const uint8_t* data, size_t size,
                        std::vector<AnimationFrame>* out, std::string* err);
 
+// True when `data` starts like an SVG/XML document with an <svg> root.
+bool is_svg_data(const uint8_t* data, size_t size);
+
+// Rasterize an SVG at `scale` times its natural size, clamped to the SVG
+// raster side limit. `scale` is typically >= 1 for crisp zooming.
+bool rasterize_svg(const uint8_t* data, size_t size, double scale, Image* out,
+                   std::string* err);
+
 // Decode an animated container (GIF, APNG, animated WebP) into frames with
 // per-frame delays in ms. Returns false when the data is not animated or
 // cannot be decoded; callers fall back to decode_image for still images.

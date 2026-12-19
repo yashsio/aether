@@ -57,7 +57,8 @@ bool looks_like_svg(const uint8_t* data, size_t size) {
     return false;
 }
 
-Image decode_svg(const uint8_t* data, size_t size, std::string* err) {
+Image rasterize_svg_impl(const uint8_t* data, size_t size, double zoom,
+                         std::string* err) {
     if (!looks_like_svg(data, size))
         return {};
 
@@ -78,7 +79,9 @@ Image decode_svg(const uint8_t* data, size_t size, std::string* err) {
     if (!(fw > 0.0) || !(fh > 0.0) || !std::isfinite(fw) || !std::isfinite(fh))
         fw = fh = 512.0; // no usable size or viewBox: pick a sane default
 
-    const double scale = std::min(1.0, kMaxSvgSide / std::max(fw, fh));
+    if (!(zoom > 0.0) || !std::isfinite(zoom))
+        zoom = 1.0;
+    const double scale = std::min(zoom, kMaxSvgSide / std::max(fw, fh));
     const auto dim = [](double v) {
         return std::max(1, static_cast<int>(std::min(kMaxSvgSide, std::ceil(v))));
     };
@@ -112,7 +115,26 @@ Image decode_svg(const uint8_t* data, size_t size, std::string* err) {
     }
 }
 
+Image decode_svg(const uint8_t* data, size_t size, std::string* err) {
+    return rasterize_svg_impl(data, size, 1.0, err);
+}
+
 } // namespace
+
+bool is_svg_data(const uint8_t* data, size_t size) {
+    return looks_like_svg(data, size);
+}
+
+bool rasterize_svg(const uint8_t* data, size_t size, double scale, Image* out,
+                   std::string* err) {
+    if (!out)
+        return false;
+    Image img = rasterize_svg_impl(data, size, scale, err);
+    if (img.empty())
+        return false;
+    *out = std::move(img);
+    return true;
+}
 
 void register_svg_codec(std::vector<Codec>& v) {
     // SVG is vector: there is no lossless way to write it back in place, so
