@@ -153,3 +153,7 @@ enable_testing()
 add_executable(aether_tests tests/test_ops.cpp)
 target_link_libraries(aether_tests PRIVATE aether_core)
 add_test(NAME ops COMMAND aether_tests)
+
+add_executable(aether_app_tests tests/test_app.cpp)
+target_link_libraries(aether_app_tests PRIVATE aether_core)
+add_test(NAME app COMMAND aether_app_tests)
