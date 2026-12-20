@@ -117,6 +117,8 @@ private:
     Image mSvgSharp; // higher-resolution SVG raster for the current zoom
     double mSvgRasterScale = 1.0;
     bool mSvgRerastering = false;
+    Image mAnimFrame; // current streamed frame after frame 0
+    bool mAnimFailed = false;
     size_t mAnimIndex = 0;
     int64_t mAnimNextMs = -1;
     std::vector<std::string> mFiles;

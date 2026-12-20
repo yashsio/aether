@@ -150,180 +150,289 @@ void blend_rect(std::vector<uint8_t>& canvas, int cw, const uint8_t* src, int w,
 
 } // namespace
 
-// Decode APNG frames (including compositing/disposal). Returns false if the
-// data is not an animated PNG so still PNGs fall through to stb_image.
-bool decode_apng_frames(const uint8_t* data, size_t size,
-                        std::vector<AnimationFrame>* out, std::string* err) {
-    if (!out)
-        return false;
-    out->clear();
-    if (!is_apng(data, size))
-        return false;
+namespace {
 
-    std::vector<uint8_t> ihdr_tail;
-    std::vector<uint8_t> plte, trns;
-    std::vector<ApngFrame> frames;
-    uint32_t actl_frames = 0;
-    bool have_ihdr = false;
-    bool have_actl = false;
-    bool first_idat = true;
-    bool idat_is_frame = false;
-    int cw = 0, ch = 0;
+struct ApngFrameMeta {
+    int w = 0, h = 0, x = 0, y = 0;
+    uint16_t delay_num = 0, delay_den = 0;
+    uint8_t dispose = 0, blend = 0;
+    // Byte ranges in the original file holding this frame's zlib data
+    // (IDAT for the default/first frame, fdAT payloads for the rest).
+    std::vector<std::pair<size_t, size_t>> spans;
+};
 
-    size_t p = 8;
-    while (p + 12 <= size) {
-        const uint32_t len = be32(data + p);
-        if (len > size - p - 12) {
-            if (err)
-                *err = "truncated APNG chunk";
+class ApngSource : public AnimationSource {
+public:
+    ApngSource(const uint8_t* data, size_t size, int canvas_w, int canvas_h,
+               std::vector<uint8_t> ihdr_tail, std::vector<uint8_t> plte,
+               std::vector<uint8_t> trns, std::vector<ApngFrameMeta> frames)
+        : mData(data),
+          mSize(size),
+          mW(canvas_w),
+          mH(canvas_h),
+          mIhdrTail(std::move(ihdr_tail)),
+          mPlte(std::move(plte)),
+          mTrns(std::move(trns)),
+          mFrames(std::move(frames)),
+          mCanvas(static_cast<size_t>(canvas_w) * canvas_h * 4, 0) {}
+
+    int frame_count() const override { return static_cast<int>(mFrames.size()); }
+
+    size_t memory_bytes() const override {
+        size_t n = mCanvas.capacity() + mPrev.capacity();
+        n += mIhdrTail.capacity() + mPlte.capacity() + mTrns.capacity();
+        for (const ApngFrameMeta& f : mFrames)
+            n += sizeof(ApngFrameMeta) + f.spans.capacity() * sizeof(f.spans[0]);
+        return n;
+    }
+
+    bool restart() override {
+        mIndex = 0;
+        mPrev.clear();
+        try {
+            mCanvas.assign(static_cast<size_t>(mW) * mH * 4, 0);
+        } catch (const std::bad_alloc&) {
             return false;
         }
-        const uint8_t* type = data + p + 4;
-        const uint8_t* body = data + p + 8;
-        p += 12 + static_cast<size_t>(len);
+        return true;
+    }
 
-        if (std::memcmp(type, "IHDR", 4) == 0) {
-            if (len != 13)
-                return false;
-            cw = static_cast<int>(be32(body));
-            ch = static_cast<int>(be32(body + 4));
-            std::string reason;
-            if (!check_dimensions(cw, ch, limits::kMaxImagePixels, &reason, "APNG image")) {
-                if (err)
-                    *err = reason;
-                return false;
-            }
-            ihdr_tail.assign(body + 8, body + 13);
-            have_ihdr = true;
-        } else if (std::memcmp(type, "acTL", 4) == 0) {
-            if (len != 8)
-                return false;
-            actl_frames = be32(body);
-            have_actl = true;
-            if (actl_frames == 0 || actl_frames > limits::kMaxAnimFrames) {
-                if (err)
-                    *err = "APNG has too many frames (limit " +
-                           std::to_string(limits::kMaxAnimFrames) + ")";
-                return false;
-            }
-        } else if (std::memcmp(type, "PLTE", 4) == 0) {
-            plte.assign(body, body + len);
-        } else if (std::memcmp(type, "tRNS", 4) == 0) {
-            trns.assign(body, body + len);
-        } else if (std::memcmp(type, "fcTL", 4) == 0) {
-            if (len != 26 || !have_ihdr)
-                return false;
-            ApngFrame f;
-            f.w = static_cast<int>(be32(body + 4));
-            f.h = static_cast<int>(be32(body + 8));
-            f.x = static_cast<int>(be32(body + 12));
-            f.y = static_cast<int>(be32(body + 16));
-            f.delay_num = be16(body + 20);
-            f.delay_den = be16(body + 22);
-            f.dispose = body[24];
-            f.blend = body[25];
-            if (f.w <= 0 || f.h <= 0 || f.x < 0 || f.y < 0 || f.x + f.w > cw ||
-                f.y + f.h > ch || f.dispose > 2 || f.blend > 1) {
-                if (err)
-                    *err = "invalid APNG frame rectangle";
-                return false;
-            }
-            if (frames.size() >= limits::kMaxAnimFrames) {
-                if (err)
-                    *err = "APNG has too many frames (limit " +
-                           std::to_string(limits::kMaxAnimFrames) + ")";
-                return false;
-            }
-            frames.push_back(std::move(f));
-        } else if (std::memcmp(type, "IDAT", 4) == 0) {
-            if (first_idat) {
-                first_idat = false;
-                idat_is_frame = !frames.empty();
-            }
-            if (idat_is_frame && frames.size() == 1)
-                frames[0].data.insert(frames[0].data.end(), body, body + len);
-        } else if (std::memcmp(type, "fdAT", 4) == 0) {
-            if (len < 4 || frames.empty())
-                return false;
-            frames.back().data.insert(frames.back().data.end(), body + 4, body + len);
-        } else if (std::memcmp(type, "IEND", 4) == 0) {
-            break;
+    bool next(AnimationFrame* out, std::string* err) override {
+        if (!out) {
+            if (err)
+                *err = "invalid animation output";
+            return false;
         }
-    }
+        if (mIndex >= mFrames.size())
+            return false; // end of animation; *err untouched
 
-    if (!have_actl || !have_ihdr || frames.size() < 2)
-        return false;
-    if (frames.size() != actl_frames) {
-        if (err)
-            *err = "APNG frame count does not match acTL";
-        return false;
-    }
-    const uint64_t total =
-        static_cast<uint64_t>(cw) * static_cast<uint64_t>(ch) * frames.size();
-    if (total > limits::kMaxAnimPixels) {
-        if (err)
-            *err = "APNG is too large (" + std::to_string(frames.size()) + " frames of " +
-                   std::to_string(cw) + "x" + std::to_string(ch) +
-                   " exceed the decode limit)";
-        return false;
-    }
-
-    try {
-        std::vector<uint8_t> canvas(static_cast<size_t>(cw) * ch * 4, 0);
-        std::vector<uint8_t> prev;
-        out->reserve(frames.size());
-        for (const ApngFrame& f : frames) {
-            if (f.data.empty()) {
-                out->clear();
+        const ApngFrameMeta& f = mFrames[mIndex];
+        try {
+            if (f.spans.empty()) {
                 if (err)
                     *err = "APNG frame has no image data";
                 return false;
             }
             if (f.dispose == 2)
-                prev = canvas;
+                mPrev = mCanvas;
+
+            std::vector<uint8_t> idat;
+            size_t total = 0;
+            for (const auto& sp : f.spans) {
+                if (sp.first > mSize || sp.second > mSize - sp.first) {
+                    if (err)
+                        *err = "truncated APNG frame data";
+                    return false;
+                }
+                total += sp.second;
+            }
+            idat.reserve(total);
+            for (const auto& sp : f.spans)
+                idat.insert(idat.end(), mData + sp.first, mData + sp.first + sp.second);
 
             std::vector<uint8_t> png =
-                build_frame_png(ihdr_tail, plte, trns, f.w, f.h, f.data);
+                build_frame_png(mIhdrTail, mPlte, mTrns, f.w, f.h, idat);
+            idat.clear();
+            idat.shrink_to_fit();
+
             int fw = 0, fh = 0, comp = 0;
             stbi_uc* px = stbi_load_from_memory(png.data(), static_cast<int>(png.size()),
                                                 &fw, &fh, &comp, 4);
             if (!px || fw != f.w || fh != f.h) {
                 if (px)
                     stbi_image_free(px);
-                out->clear();
                 if (err)
                     *err = "APNG frame decode failed";
                 return false;
             }
-            blend_rect(canvas, cw, px, f.w, f.h, f.x, f.y, f.blend == 1);
+            blend_rect(mCanvas, mW, px, f.w, f.h, f.x, f.y, f.blend == 1);
             stbi_image_free(px);
 
             AnimationFrame af;
-            af.img = Image::create(cw, ch);
-            std::memcpy(af.img.px.data(), canvas.data(), canvas.size());
+            af.img = Image::create(mW, mH);
+            std::memcpy(af.img.px.data(), mCanvas.data(), mCanvas.size());
             const uint32_t den = f.delay_den ? f.delay_den : 100;
             af.delay_ms = std::max(
                 10, static_cast<int>((static_cast<uint64_t>(f.delay_num) * 1000 + den / 2) /
                                      den));
-            out->push_back(std::move(af));
 
             if (f.dispose == 1)
-                clear_rect(canvas, cw, f.x, f.y, f.w, f.h);
-            else if (f.dispose == 2 && !prev.empty())
-                canvas.swap(prev);
+                clear_rect(mCanvas, mW, f.x, f.y, f.w, f.h);
+            else if (f.dispose == 2 && !mPrev.empty())
+                mCanvas.swap(mPrev);
+
+            ++mIndex;
+            *out = std::move(af);
+            return true;
+        } catch (const std::bad_alloc&) {
+            if (err)
+                *err = "not enough memory to decode APNG";
+            return false;
+        } catch (const std::length_error&) {
+            if (err)
+                *err = "APNG frame is too large to decode";
+            return false;
         }
+    }
+
+private:
+    const uint8_t* mData;
+    size_t mSize;
+    int mW, mH;
+    std::vector<uint8_t> mIhdrTail, mPlte, mTrns;
+    std::vector<ApngFrameMeta> mFrames;
+    std::vector<uint8_t> mCanvas;
+    std::vector<uint8_t> mPrev;
+    size_t mIndex = 0;
+};
+
+} // namespace
+
+// Open a streaming decoder for an animated PNG. Returns null with *err empty
+// when the data is not an APNG (still PNGs fall through to the still codec).
+std::unique_ptr<AnimationSource> open_apng_animation_source(const uint8_t* data,
+                                                            size_t size,
+                                                            std::string* err) {
+    if (!is_apng(data, size))
+        return nullptr;
+
+    try {
+        std::vector<uint8_t> ihdr_tail;
+        std::vector<uint8_t> plte, trns;
+        std::vector<ApngFrameMeta> frames;
+        uint32_t actl_frames = 0;
+        bool have_ihdr = false;
+        bool have_actl = false;
+        bool first_idat = true;
+        bool idat_is_frame = false;
+        int cw = 0, ch = 0;
+
+        size_t p = 8;
+        while (p + 12 <= size) {
+            const uint32_t len = be32(data + p);
+            if (len > size - p - 12) {
+                if (err)
+                    *err = "truncated APNG chunk";
+                return nullptr;
+            }
+            const uint8_t* type = data + p + 4;
+            const uint8_t* body = data + p + 8;
+            p += 12 + static_cast<size_t>(len);
+
+            if (std::memcmp(type, "IHDR", 4) == 0) {
+                if (len != 13)
+                    return nullptr;
+                cw = static_cast<int>(be32(body));
+                ch = static_cast<int>(be32(body + 4));
+                std::string reason;
+                if (!check_dimensions(cw, ch, limits::kMaxImagePixels, &reason, "APNG image")) {
+                    if (err)
+                        *err = reason;
+                    return nullptr;
+                }
+                ihdr_tail.assign(body + 8, body + 13);
+                have_ihdr = true;
+            } else if (std::memcmp(type, "acTL", 4) == 0) {
+                if (len != 8)
+                    return nullptr;
+                actl_frames = be32(body);
+                have_actl = true;
+                if (actl_frames == 0 || actl_frames > limits::kMaxAnimFrames) {
+                    if (err)
+                        *err = "APNG has too many frames (limit " +
+                               std::to_string(limits::kMaxAnimFrames) + ")";
+                    return nullptr;
+                }
+            } else if (std::memcmp(type, "PLTE", 4) == 0) {
+                plte.assign(body, body + len);
+            } else if (std::memcmp(type, "tRNS", 4) == 0) {
+                trns.assign(body, body + len);
+            } else if (std::memcmp(type, "fcTL", 4) == 0) {
+                if (len != 26 || !have_ihdr)
+                    return nullptr;
+                ApngFrameMeta f;
+                f.w = static_cast<int>(be32(body + 4));
+                f.h = static_cast<int>(be32(body + 8));
+                f.x = static_cast<int>(be32(body + 12));
+                f.y = static_cast<int>(be32(body + 16));
+                f.delay_num = be16(body + 20);
+                f.delay_den = be16(body + 22);
+                f.dispose = body[24];
+                f.blend = body[25];
+                if (f.w <= 0 || f.h <= 0 || f.x < 0 || f.y < 0 || f.x + f.w > cw ||
+                    f.y + f.h > ch || f.dispose > 2 || f.blend > 1) {
+                    if (err)
+                        *err = "invalid APNG frame rectangle";
+                    return nullptr;
+                }
+                if (frames.size() >= limits::kMaxAnimFrames) {
+                    if (err)
+                        *err = "APNG has too many frames (limit " +
+                               std::to_string(limits::kMaxAnimFrames) + ")";
+                    return nullptr;
+                }
+                frames.push_back(std::move(f));
+            } else if (std::memcmp(type, "IDAT", 4) == 0) {
+                if (first_idat) {
+                    first_idat = false;
+                    idat_is_frame = !frames.empty();
+                }
+                if (idat_is_frame && frames.size() == 1)
+                    frames[0].spans.emplace_back(
+                        static_cast<size_t>(body - data), static_cast<size_t>(len));
+            } else if (std::memcmp(type, "fdAT", 4) == 0) {
+                if (len < 4 || frames.empty())
+                    return nullptr;
+                frames.back().spans.emplace_back(
+                    static_cast<size_t>(body + 4 - data), static_cast<size_t>(len - 4));
+            } else if (std::memcmp(type, "IEND", 4) == 0) {
+                break;
+            }
+        }
+
+        if (!have_actl || !have_ihdr || frames.size() < 2)
+            return nullptr;
+        if (frames.size() != actl_frames) {
+            if (err)
+                *err = "APNG frame count does not match acTL";
+            return nullptr;
+        }
+        const uint64_t total =
+            static_cast<uint64_t>(cw) * static_cast<uint64_t>(ch) * frames.size();
+        if (total > limits::kMaxAnimPixels) {
+            if (err)
+                *err = "APNG is too large (" + std::to_string(frames.size()) +
+                       " frames of " + std::to_string(cw) + "x" + std::to_string(ch) +
+                       " exceed the decode limit)";
+            return nullptr;
+        }
+
+        return std::make_unique<ApngSource>(
+            data, size, cw, ch, std::move(ihdr_tail), std::move(plte), std::move(trns),
+            std::move(frames));
     } catch (const std::bad_alloc&) {
-        out->clear();
         if (err)
             *err = "not enough memory to decode APNG";
-        return false;
+        return nullptr;
     } catch (const std::length_error&) {
-        out->clear();
         if (err)
             *err = "APNG is too large to decode";
+        return nullptr;
+    }
+}
+
+bool decode_apng_frames(const uint8_t* data, size_t size,
+                        std::vector<AnimationFrame>* out, std::string* err) {
+    if (!out)
+        return false;
+    out->clear();
+    std::unique_ptr<AnimationSource> source = open_apng_animation_source(data, size, err);
+    if (!source) {
+        if (err && err->empty())
+            *err = "not an apng";
         return false;
     }
-    return true;
+    return decode_all_frames(source.get(), out, err);
 }
 
 } // namespace aether

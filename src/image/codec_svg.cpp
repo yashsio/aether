@@ -139,7 +139,7 @@ bool rasterize_svg(const uint8_t* data, size_t size, double scale, Image* out,
 void register_svg_codec(std::vector<Codec>& v) {
     // SVG is vector: there is no lossless way to write it back in place, so
     // encode is intentionally null (the app saves rotations to a PNG sibling).
-    v.push_back({"svg", {"svg"}, decode_svg, nullptr});
+    v.push_back({"svg", {"svg"}, decode_svg, nullptr, nullptr});
 }
 
 } // namespace aether

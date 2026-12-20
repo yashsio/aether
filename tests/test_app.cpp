@@ -279,6 +279,43 @@ void test_svg_reraster_in_app() {
     std::remove(path);
 }
 
+void test_streaming_animation_in_app() {
+    FakeHost host;
+    App app(host);
+    static const unsigned char kAnimGif[] = {
+        0x47,0x49,0x46,0x38,0x39,0x61,0x01,0x00,0x01,0x00,0xf0,0x00,0x00,0xff,0x00,0x00,
+        0x00,0x00,0x00,0x21,0xff,0x0b,0x4e,0x45,0x54,0x53,0x43,0x41,0x50,0x45,0x32,0x2e,
+        0x30,0x03,0x01,0x00,0x00,0x00,0x21,0xf9,0x04,0x00,0x00,0x00,0x00,0x00,0x2c,0x00,
+        0x00,0x00,0x00,0x01,0x00,0x01,0x00,0x00,0x02,0x02,0x44,0x01,0x00,0x21,0xf9,0x04,
+        0x00,0x00,0x00,0x00,0x00,0x2c,0x00,0x00,0x00,0x00,0x01,0x00,0x01,0x00,0x80,0x00,
+        0x00,0xff,0x00,0x00,0x00,0x02,0x02,0x44,0x01,0x00,0x3b
+    };
+    const char* name = "aether_app_anim.gif";
+    {
+        FILE* f = std::fopen(name, "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            std::fwrite(kAnimGif, 1, sizeof(kAnimGif), f);
+            std::fclose(f);
+        }
+    }
+    const std::string path = std::filesystem::absolute(name).string();
+    CHECK(app.load_file(path));
+    CHECK(wait_idle(app, host));
+
+    auto center = [&]() {
+        std::vector<uint32_t> px(static_cast<size_t>(host.width()) * host.height(), 0);
+        app.compose(px.data(), host.width(), host.height());
+        return px[static_cast<size_t>(host.height() / 2) * host.width() + host.width() / 2];
+    };
+    CHECK(center() == 0xFFFF0000u); // first frame is red
+    CHECK(app.timer_ms() >= 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    app.on_timer();
+    CHECK(center() == 0xFF0000FFu); // second frame is blue
+    std::remove(path.c_str());
+}
+
 void test_cached_reload_and_prefix() {
     FakeHost host;
     App app(host);
@@ -319,6 +356,7 @@ int main() {
     test_navigation_keys_and_modifiers();
     test_double_click_proximity_and_zoom();
     test_svg_reraster_in_app();
+    test_streaming_animation_in_app();
     test_cached_reload_and_prefix();
 
     std::filesystem::current_path(old_cwd, ec);

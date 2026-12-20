@@ -88,15 +88,18 @@ App::~App() {
 // --- state helpers (ports of the Qt view math) -----------------------------
 
 bool App::has_animation() const {
-    return mLoaded && mLoaded->frames.size() > 1;
+    return mLoaded && mLoaded->animated() && !mAnimFailed;
 }
 
 const Image& App::source_image() const {
     static const Image kEmpty;
     if (!mLoaded)
         return kEmpty;
-    if (has_animation() && mAnimIndex < mLoaded->frames.size())
-        return mLoaded->frames[mAnimIndex].img;
+    if (has_animation()) {
+        if (!mAnimFrame.empty())
+            return mAnimFrame;
+        return mLoaded->still;
+    }
     if (!mSvgSharp.empty())
         return mSvgSharp;
     return mLoaded->still;
@@ -284,8 +287,28 @@ void App::on_timer() {
 void App::advance_animation() {
     if (!has_animation())
         return;
-    mAnimIndex = (mAnimIndex + 1) % mLoaded->frames.size();
-    const AnimationFrame& f = mLoaded->frames[mAnimIndex];
+
+    AnimationFrame f;
+    std::string err;
+    if (!mLoaded->anim->next(&f, &err)) {
+        if (!err.empty()) {
+            mAnimNextMs = -1;
+            mAnimFailed = true;
+            set_status("Animation decode failed: " + err);
+            return;
+        }
+        // End of the stream: rewind and decode frame 0 again. `still` holds
+        // the first frame only until the first wrap, so keep the decoded copy.
+        if (!mLoaded->anim->restart() || !mLoaded->anim->next(&f, &err) ||
+            f.img.empty()) {
+            mAnimNextMs = -1;
+            mAnimFailed = true;
+            set_status("Animation decode failed" + (err.empty() ? "" : ": " + err));
+            return;
+        }
+    }
+    mAnimIndex = (mAnimIndex + 1) % static_cast<size_t>(mLoaded->anim->frame_count());
+    mAnimFrame = std::move(f.img);
     mAnimNextMs = now_ms() + f.delay_ms;
     rebuild_display();
     // Fit may change if a frame has different size; re-fit in fit mode.
@@ -378,11 +401,13 @@ void App::install_loaded(const std::shared_ptr<const LoadedImage>& loaded) {
         return;
     mLoaded = loaded;
     mAnimIndex = 0;
+    mAnimFrame = Image{};
+    mAnimFailed = false;
     mRotated = Image{};
     mSvgSharp = Image{};
     mSvgRasterScale = 1.0;
     if (has_animation())
-        mAnimNextMs = now_ms() + mLoaded->frames[0].delay_ms;
+        mAnimNextMs = now_ms() + mLoaded->anim_delay_ms;
     else
         mAnimNextMs = -1;
     mRotation = 0;
@@ -404,6 +429,8 @@ void App::handle_load_failure(const std::string& path, const std::string& err) {
     mSvgSharp = Image{};
     mSvgRasterScale = 1.0;
     mMips.clear();
+    mAnimFrame = Image{};
+    mAnimFailed = false;
     mAnimIndex = 0;
     mAnimNextMs = -1;
     mRotation = 0;
@@ -589,6 +616,8 @@ void App::delete_current() {
         mRotated = Image{};
         mSvgSharp = Image{};
         mSvgRasterScale = 1.0;
+        mAnimFrame = Image{};
+        mAnimFailed = false;
         mAnimIndex = 0;
         mAnimNextMs = -1;
         mCurrent = -1;

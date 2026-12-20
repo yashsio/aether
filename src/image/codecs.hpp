@@ -1,5 +1,6 @@
 #pragma once
 
+#include "image/animation.hpp"
 #include "image/image.hpp"
 #include "image/limits.hpp"
 
@@ -24,14 +25,12 @@ struct Codec {
     std::function<Image(const uint8_t* data, size_t size, std::string* err)> decode;
     // Encode an RGBA image into this format's file bytes.
     std::function<std::vector<uint8_t>(const Image& img, std::string* err)> encode;
-};
-
-// One frame of an animation. `delay_ms` is how long to show it (GIF: 1/100 s
-// in the file, already converted to ms). Non-animated images are a 1-frame
-// animation with the default delay.
-struct AnimationFrame {
-    Image img;
-    int delay_ms = 100;
+    // Optional: open a stateful streaming decoder when the data is an
+    // animated variation of this codec's format. Returns null with *err
+    // untouched when the data is not an animation this codec recognizes.
+    std::function<std::unique_ptr<AnimationSource>(const uint8_t* data, size_t size,
+                                                   std::string* err)>
+        open_animation;
 };
 
 // All codecs compiled into this build.
@@ -56,11 +55,25 @@ bool is_svg_data(const uint8_t* data, size_t size);
 bool rasterize_svg(const uint8_t* data, size_t size, double scale, Image* out,
                    std::string* err);
 
-// Decode an animated container (GIF, APNG, animated WebP) into frames with
-// per-frame delays in ms. Returns false when the data is not animated or
-// cannot be decoded; callers fall back to decode_image for still images.
+// Open a streaming decoder for an animated container (GIF, APNG, animated
+// WebP). Returns true and stores the source, or false. On false *err is
+// non-empty only when the data was recognized as a broken animation; an
+// empty *err means the data is not one of the recognized animation formats
+// (callers should fall back to decode_image for stills).
+bool open_animation_source(const uint8_t* data, size_t size,
+                           std::unique_ptr<AnimationSource>* out,
+                           std::string* err = nullptr);
+
+// Decode an animated container (GIF, APNG, animated WebP) eagerly into all
+// frames. Kept as a convenience for tools and tests; the viewer streams via
+// open_animation_source instead.
 bool decode_anim_frames(const uint8_t* data, size_t size,
                         std::vector<AnimationFrame>* out, std::string* err);
+
+// Drain an open streaming source from its current position to its end. Used
+// by the eager decode_*_frames helpers and tests.
+bool decode_all_frames(AnimationSource* source, std::vector<AnimationFrame>* out,
+                       std::string* err);
 
 // Union of all codec extensions, lower-case (for directory browsing).
 const std::vector<std::string>& browse_extensions();

@@ -655,6 +655,49 @@ void test_decode_gif_frames() {
     CHECK(!err.empty());
 }
 
+void test_streaming_gif_source() {
+    // Same two-frame 1x1 GIF as test_decode_gif_frames.
+    static const unsigned char kAnimGif[] = {
+        0x47,0x49,0x46,0x38,0x39,0x61,0x01,0x00,0x01,0x00,0xf0,0x00,0x00,0xff,0x00,0x00,
+        0x00,0x00,0x00,0x21,0xff,0x0b,0x4e,0x45,0x54,0x53,0x43,0x41,0x50,0x45,0x32,0x2e,
+        0x30,0x03,0x01,0x00,0x00,0x00,0x21,0xf9,0x04,0x00,0x00,0x00,0x00,0x00,0x2c,0x00,
+        0x00,0x00,0x00,0x01,0x00,0x01,0x00,0x00,0x02,0x02,0x44,0x01,0x00,0x21,0xf9,0x04,
+        0x00,0x00,0x00,0x00,0x00,0x2c,0x00,0x00,0x00,0x00,0x01,0x00,0x01,0x00,0x80,0x00,
+        0x00,0xff,0x00,0x00,0x00,0x02,0x02,0x44,0x01,0x00,0x3b
+    };
+    std::unique_ptr<aether::AnimationSource> source;
+    std::string err;
+    CHECK(aether::open_animation_source(kAnimGif, sizeof(kAnimGif), &source, &err));
+    CHECK(source && source->frame_count() == 2);
+    if (source) {
+        aether::AnimationFrame f;
+        CHECK(source->next(&f, &err));
+        CHECK(f.img.w == 1 && f.img.h == 1 && f.img.px[0] == 255);
+        CHECK(source->next(&f, &err));
+        CHECK(f.img.px[0] == 0 && f.img.px[1] == 0 && f.img.px[2] == 255);
+        err.clear();
+        CHECK(!source->next(&f, &err));
+        CHECK(err.empty());
+        CHECK(source->restart());
+        CHECK(source->next(&f, &err));
+        CHECK(f.img.px[0] == 255 && f.img.px[1] == 0);
+    }
+
+    // A still PNG has no animation source.
+    Image img = Image::create(1, 1);
+    put(img, 0, 0, 1, 2, 3, 255);
+    const aether::Codec* png = aether::codec_for_extension("png");
+    CHECK(png && png->encode);
+    if (png && png->encode) {
+        const std::vector<uint8_t> bytes = png->encode(img, &err);
+        std::unique_ptr<aether::AnimationSource> still;
+        err.clear();
+        CHECK(!aether::open_animation_source(bytes.data(), bytes.size(), &still, &err));
+        CHECK(still == nullptr);
+        CHECK(err.empty());
+    }
+}
+
 void append_png_chunk(std::vector<uint8_t>& out, const char* type,
                       const std::vector<uint8_t>& data) {
     put_be32(out, static_cast<uint32_t>(data.size()));
@@ -765,8 +808,27 @@ void test_apng_and_animation_loader() {
     LoadedImage loaded;
     err.clear();
     CHECK(load_image_file(path, &loaded, &err));
-    CHECK(loaded.frames.size() == 2);
-    CHECK(loaded.still.empty());
+    CHECK(loaded.animated());
+    CHECK(loaded.anim != nullptr);
+    CHECK(loaded.still.w == 2 && loaded.still.h == 1);
+    CHECK(loaded.anim && loaded.anim->frame_count() == 2);
+    if (loaded.anim) {
+        // The loader consumed frame 0; the source continues with frame 1.
+        AnimationFrame second;
+        err.clear();
+        CHECK(loaded.anim->next(&second, &err));
+        CHECK(err.empty());
+        CHECK(second.delay_ms == 500);
+        uint8_t px[4];
+        get(second.img, 0, 0, px);
+        CHECK(px[0] == 255 && px[1] == 0 && px[3] == 255);
+        get(second.img, 1, 0, px);
+        CHECK(px[0] == 0 && px[1] == 255 && px[3] == 255);
+        AnimationFrame end;
+        err.clear();
+        CHECK(!loaded.anim->next(&end, &err));
+        CHECK(err.empty());
+    }
     std::remove(path);
 
     // Still PNGs are not misclassified as animations.
@@ -897,6 +959,7 @@ int main() {
     test_codec_roundtrip();
     test_save_image();
     test_decode_gif_frames();
+    test_streaming_gif_source();
     test_apng_and_animation_loader();
 #ifdef AETHER_WEBP
     test_animated_webp();

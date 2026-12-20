@@ -30,6 +30,15 @@
 
 namespace aether {
 
+std::unique_ptr<AnimationSource> open_gif_animation_source(const uint8_t* data, size_t size,
+                                                           std::string* err);
+std::unique_ptr<AnimationSource> open_apng_animation_source(const uint8_t* data, size_t size,
+                                                            std::string* err);
+#ifdef AETHER_WEBP
+std::unique_ptr<AnimationSource> open_webp_animation_source(const uint8_t* data, size_t size,
+                                                            std::string* err);
+#endif
+
 namespace {
 
 Image decode_stb(const uint8_t* data, size_t size, std::string* err) {
@@ -132,27 +141,23 @@ std::vector<uint8_t> encode_jpg(const Image& img, std::string* err) {
 }
 
 void register_stb_codecs(std::vector<Codec>& v) {
-    v.push_back({"png", {"png"}, decode_stb, encode_png});
-    v.push_back({"jpeg", {"jpg", "jpeg", "jpe"}, decode_stb, encode_jpg});
-    v.push_back({"bmp", {"bmp"}, decode_stb, encode_bmp});
-    v.push_back({"tga", {"tga"}, decode_stb, encode_tga});
-    v.push_back({"gif", {"gif"}, decode_stb, nullptr});
-    v.push_back({"hdr", {"hdr"}, decode_stb, nullptr});
-    v.push_back({"psd", {"psd"}, decode_stb, nullptr});
-    v.push_back({"pnm", {"pnm", "ppm", "pgm", "pbm"}, decode_stb, nullptr});
-    v.push_back({"pic", {"pic"}, decode_stb, nullptr});
+    v.push_back({"png", {"png"}, decode_stb, encode_png, open_apng_animation_source});
+    v.push_back({"jpeg", {"jpg", "jpeg", "jpe"}, decode_stb, encode_jpg, nullptr});
+    v.push_back({"bmp", {"bmp"}, decode_stb, encode_bmp, nullptr});
+    v.push_back({"tga", {"tga"}, decode_stb, encode_tga, nullptr});
+    v.push_back({"gif", {"gif"}, decode_stb, nullptr, open_gif_animation_source});
+    v.push_back({"hdr", {"hdr"}, decode_stb, nullptr, nullptr});
+    v.push_back({"psd", {"psd"}, decode_stb, nullptr, nullptr});
+    v.push_back({"pnm", {"pnm", "ppm", "pgm", "pbm"}, decode_stb, nullptr, nullptr});
+    v.push_back({"pic", {"pic"}, decode_stb, nullptr, nullptr});
 }
 
 } // namespace
 
 #ifdef AETHER_WEBP
 void register_webp_codec(std::vector<Codec>& v); // codec_webp.cpp
-bool decode_webp_frames(const uint8_t* data, size_t size,
-                        std::vector<AnimationFrame>* out, std::string* err);
 #endif
 void register_svg_codec(std::vector<Codec>& v); // codec_svg.cpp
-bool decode_apng_frames(const uint8_t* data, size_t size,
-                        std::vector<AnimationFrame>* out, std::string* err);
 
 const std::vector<Codec>& codecs() {
     static const std::vector<Codec> all = [] {
@@ -195,184 +200,87 @@ bool decode_image(const uint8_t* data, size_t size, Image* out, std::string* err
     return false;
 }
 
-namespace {
-constexpr int kMinFrameMs = 10;
-
-// Walk the GIF block structure without decoding pixels to learn the logical
-// screen size and the frame count up front. Returns false for malformed or
-// non-GIF data. Stops counting once the frame budget is exceeded so a crafted
-// file cannot make the scan itself expensive.
-bool scan_gif(const uint8_t* data, size_t size, int* w, int* h, size_t* frames) {
-    if (size < 13)
-        return false;
-    if (std::memcmp(data, "GIF87a", 6) != 0 && std::memcmp(data, "GIF89a", 6) != 0)
-        return false;
-    *w = data[6] | (data[7] << 8);
-    *h = data[8] | (data[9] << 8);
-    size_t p = 13;
-    const unsigned char flags = data[10];
-    if (flags & 0x80) {
-        const size_t gct = 3ull * (1ull << ((flags & 7) + 1));
-        if (p + gct > size)
-            return false;
-        p += gct;
-    }
-    const auto skip_sub_blocks = [&]() -> bool {
-        while (p < size) {
-            const size_t len = data[p++];
-            if (len == 0)
-                return true;
-            if (p + len > size)
-                return false;
-            p += len;
-        }
-        return false;
-    };
-    size_t count = 0;
-    while (p < size) {
-        const uint8_t introducer = data[p++];
-        if (introducer == 0x3B) // trailer
-            break;
-        if (introducer == 0x21) { // extension
-            if (p >= size)
-                return false;
-            ++p; // label
-            if (!skip_sub_blocks())
-                return false;
-        } else if (introducer == 0x2C) { // image descriptor
-            if (p + 9 > size)
-                return false;
-            const unsigned char lflags = data[p + 8];
-            p += 9;
-            if (lflags & 0x80) {
-                const size_t lct = 3ull * (1ull << ((lflags & 7) + 1));
-                if (p + lct > size)
-                    return false;
-                p += lct;
-            }
-            if (p >= size)
-                return false;
-            ++p; // LZW minimum code size
-            if (!skip_sub_blocks())
-                return false;
-            if (++count > limits::kMaxAnimFrames)
-                break;
-        } else {
-            break; // malformed; let the decoder reject it
-        }
-    }
-    *frames = count;
-    return true;
-}
-
-bool check_anim_budget(int w, int h, size_t frames, std::string* err) {
-    std::string reason;
-    if (!check_dimensions(w, h, limits::kMaxImagePixels, &reason, "GIF")) {
-        if (err)
-            *err = reason;
-        return false;
-    }
-    if (frames > limits::kMaxAnimFrames) {
-        if (err)
-            *err = "GIF has too many frames (limit " +
-                   std::to_string(limits::kMaxAnimFrames) + ")";
-        return false;
-    }
-    const uint64_t total =
-        static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * static_cast<uint64_t>(frames);
-    if (frames > 0 && total > limits::kMaxAnimPixels) {
-        if (err)
-            *err = "GIF is too large (" + std::to_string(frames) + " frames of " +
-                   std::to_string(w) + "x" + std::to_string(h) + " exceed the decode limit)";
-        return false;
-    }
-    return true;
-}
-} // namespace
-
-bool decode_gif_frames(const uint8_t* data, size_t size,
-                       std::vector<AnimationFrame>* out, std::string* err) {
-    if (!out)
+bool decode_all_frames(AnimationSource* source, std::vector<AnimationFrame>* out,
+                       std::string* err) {
+    if (!source || !out)
         return false;
     out->clear();
-
-    int scan_w = 0, scan_h = 0;
-    size_t scan_frames = 0;
-    if (!scan_gif(data, size, &scan_w, &scan_h, &scan_frames)) {
-        if (err)
-            *err = "not a gif";
-        return false;
-    }
-    if (!check_anim_budget(scan_w, scan_h, scan_frames, err))
-        return false;
-
-    int w = 0, h = 0, frames = 0, comp = 0;
-    int* delays = nullptr;
-    unsigned char* pixels =
-        stbi_load_gif_from_memory(data, static_cast<int>(size), &delays, &w, &h, &frames, &comp, 4);
-    if (!pixels || frames <= 0 || w <= 0 || h <= 0) {
-        if (err) {
-            const char* reason = stbi_failure_reason();
-            *err = (reason && reason[0]) ? reason : "not a gif";
-        }
-        if (pixels)
-            stbi_image_free(pixels);
-        if (delays)
-            stbi_image_free(delays);
-        return false;
-    }
-    if (!check_anim_budget(w, h, static_cast<size_t>(frames), err)) {
-        stbi_image_free(pixels);
-        if (delays)
-            stbi_image_free(delays);
-        return false;
-    }
-
-    const size_t stride = static_cast<size_t>(w) * h * 4;
     try {
-        out->reserve(static_cast<size_t>(frames));
-        for (int i = 0; i < frames; ++i) {
+        for (;;) {
             AnimationFrame f;
-            f.img = Image::create(w, h);
-            std::memcpy(f.img.px.data(), pixels + static_cast<size_t>(i) * stride, stride);
-            const int raw = delays ? delays[i] : 100;
-            f.delay_ms = std::max(kMinFrameMs, raw); // stb reports ms
+            std::string local;
+            if (!source->next(&f, &local)) {
+                if (!local.empty()) {
+                    if (err)
+                        *err = local;
+                    out->clear();
+                    return false;
+                }
+                break;
+            }
             out->push_back(std::move(f));
         }
     } catch (const std::bad_alloc&) {
         out->clear();
-        stbi_image_free(pixels);
-        if (delays)
-            stbi_image_free(delays);
         if (err)
-            *err = "not enough memory to decode GIF";
+            *err = "not enough memory to decode animation";
+        return false;
+    } catch (const std::length_error&) {
+        out->clear();
+        if (err)
+            *err = "animation is too large to decode";
         return false;
     }
-
-    stbi_image_free(pixels);
-    if (delays)
-        stbi_image_free(delays);
+    if (out->empty()) {
+        if (err && err->empty())
+            *err = "animation has no frames";
+        return false;
+    }
     return true;
+}
+
+bool open_animation_source(const uint8_t* data, size_t size,
+                           std::unique_ptr<AnimationSource>* out,
+                           std::string* err) {
+    if (!out || !data || size == 0)
+        return false;
+    out->reset();
+    std::string first_err;
+    for (const Codec& c : codecs()) {
+        if (!c.open_animation)
+            continue;
+        std::string local;
+        std::unique_ptr<AnimationSource> source;
+        try {
+            source = c.open_animation(data, size, &local);
+        } catch (const std::bad_alloc&) {
+            local = "not enough memory to decode animation";
+        } catch (const std::length_error&) {
+            local = "animation is too large to decode";
+        }
+        if (source) {
+            *out = std::move(source);
+            if (err)
+                err->clear();
+            return true;
+        }
+        if (first_err.empty() && !local.empty())
+            first_err = local;
+    }
+    if (err && !first_err.empty())
+        *err = first_err;
+    return false;
 }
 
 bool decode_anim_frames(const uint8_t* data, size_t size,
                         std::vector<AnimationFrame>* out, std::string* err) {
-    if (!out || !data || size == 0)
+    if (!out)
         return false;
     out->clear();
-    if (size >= 6 && (std::memcmp(data, "GIF87a", 6) == 0 ||
-                      std::memcmp(data, "GIF89a", 6) == 0))
-        return decode_gif_frames(data, size, out, err);
-    if (size >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' &&
-        data[3] == 'G' && data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A &&
-        data[7] == 0x0A)
-        return decode_apng_frames(data, size, out, err);
-#ifdef AETHER_WEBP
-    if (size >= 12 && std::memcmp(data, "RIFF", 4) == 0 &&
-        std::memcmp(data + 8, "WEBP", 4) == 0)
-        return decode_webp_frames(data, size, out, err);
-#endif
-    return false;
+    std::unique_ptr<AnimationSource> source;
+    if (!open_animation_source(data, size, &source, err))
+        return false;
+    return decode_all_frames(source.get(), out, err);
 }
 
 const Codec* codec_for_extension(std::string_view ext) {
