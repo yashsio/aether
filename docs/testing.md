@@ -79,17 +79,32 @@ for the full configurations.
 2. **Baseline**: all optional codecs and the GPU backend disabled, also with
    ASan + UBSan, guaranteeing the hermetic configuration still builds.
 
-## GPU testing status
+## GPU renderer tests
 
-The EGL/GLES2 renderer currently has no automated test: exercising it needs a
-Wayland/EGL surface, which the unit tests do not create. It is compile- and
-sanitizer-checked, and the shared rotation/overlay logic is covered through
-the CPU renderer, but texture upload, tiling and UV rotation are validated
-manually.
+`tests/test_gl.cpp` (target `aether_gl_tests`, CTest name `gl`) exercises the
+real EGL/GLES2 renderer offscreen, without a compositor:
 
-A valuable next step would be an offscreen EGL (surfaceless platform) test
-that renders the GPU path into an FBO and diffs it against the CPU renderer,
-plus a test-only cap on `GL_MAX_TEXTURE_SIZE` to force the tiling path.
+- `GlRenderer` is constructed in pbuffer mode (surfaceless EGL platform when
+  available) and the pixels are read back with `glReadPixels`.
+- The GPU output is compared against the CPU renderer for rotations 0-3 at
+  2x, an exact 1:1 copy, mip-selected minification (0.4x), rotated
+  minification, a partially offscreen negative origin, and repeated frames
+  that hit the texture cache.
+- The suite runs twice: once with `GL_MAX_TEXTURE_SIZE` capped at 8 so the
+  20x12 source splits into bordered 6x6 tiles (the tiling path), and once with
+  the driver's real limit (the single-texture path).
+- It skips (passes) if EGL/GLES2 cannot be initialized, so a machine without a
+  GPU driver does not fail. The target exists only when the GL backend is
+  built.
+
+Image origins are integers on purpose: the CPU renderer also paints partially
+covered boundary pixels (with clamped sampling) while GL rasterization clips
+them, so fractional origins would compare different edge policies rather than
+sampling. Colors are compared channel-wise with a small tolerance for
+fixed-point filter-weight differences.
+
+This test caught a real bug: mip-level tile coordinates were scaled by the
+base-image step, drawing selected mip levels too small.
 
 ### Manual live validation
 
@@ -102,6 +117,7 @@ On a running compositor:
    `GL_MAX_TEXTURE_SIZE`) to hit the tiling path.
 4. Check stderr for fallback messages.
 
-This was done once on Umbriel 1.1.0 for basic presentation (a 2x1 image
-rendered correctly with the expected bilinear transition); rotation and tiling
-remain to be checked live.
+This was done on Umbriel 1.1.0 for basic presentation (a 2x1 image rendered
+correctly with the expected bilinear transition). Rotation and tiling are
+covered by the offscreen test above; live presentation of rotated and very
+large images remains a useful manual check.

@@ -108,3 +108,7 @@ GitHub Actions runs two jobs, both inside `nix develop`:
    AddressSanitizer + UndefinedBehaviorSanitizer.
 2. Baseline build with all optional codecs and GPU disabled, also under the
    sanitizers, to guarantee the hermetic configuration keeps working.
+
+When EGL/GLES2 is found, CTest also runs the offscreen GPU renderer test
+(`gl`, from `tests/test_gl.cpp`); it skips cleanly if no EGL driver can be
+initialized at runtime.
