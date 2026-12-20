@@ -224,3 +224,15 @@ add_test(NAME ops COMMAND aether_tests)
 add_executable(aether_app_tests tests/test_app.cpp)
 target_link_libraries(aether_app_tests PRIVATE aether_core)
 add_test(NAME app COMMAND aether_app_tests)
+
+# Offscreen EGL/GLES2 renderer tests. They skip cleanly when no EGL driver is
+# available, so the target only exists when the GL backend is built.
+if(AETHER_GL AND EGL_FOUND)
+    add_executable(aether_gl_tests tests/test_gl.cpp src/platform/gl_renderer.cpp)
+    target_include_directories(aether_gl_tests PRIVATE src "${GEN_DIR}" third_party
+                                                    third_party/stb)
+    target_link_libraries(aether_gl_tests PRIVATE aether_core PkgConfig::EGL
+                                                 PkgConfig::WAYLAND)
+    target_compile_definitions(aether_gl_tests PRIVATE AETHER_GL=1)
+    add_test(NAME gl COMMAND aether_gl_tests)
+endif()

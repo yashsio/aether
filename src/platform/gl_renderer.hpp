@@ -24,6 +24,10 @@ namespace aether {
 class GlRenderer {
 public:
     GlRenderer(wl_display* display, wl_surface* surface, int buffer_w, int buffer_h);
+    // Offscreen variant for tests and diagnostics: renders into an EGL pbuffer
+    // instead of a Wayland surface. `max_texture_size` > 0 caps the level size
+    // so the tiling path can be exercised on drivers with large limits.
+    GlRenderer(int width, int height, int max_texture_size = 0);
     ~GlRenderer();
     GlRenderer(const GlRenderer&) = delete;
     GlRenderer& operator=(const GlRenderer&) = delete;
@@ -35,6 +39,13 @@ public:
     // swap. Returns false if the EGL surface/context failed; the caller falls
     // back to the shm path for this and subsequent frames.
     bool render(const Frame& f);
+
+    // Offscreen only: read the last rendered pbuffer back as bottom-up RGBA
+    // rows (the OpenGL framebuffer order).
+    bool read_pixels(std::vector<uint8_t>* out);
+
+    // The effective per-axis texture size cap after driver probing/override.
+    int max_texture_size() const { return mMaxTex; }
 
 private:
     struct Tile {
@@ -74,6 +85,8 @@ private:
     EGLContext mContext = EGL_NO_CONTEXT;
     EGLSurface mSurface = EGL_NO_SURFACE;
     int mWidth = 0, mHeight = 0;
+    bool mOffscreen = false;
+    int mMaxTexOverride = 0;
     bool mReady = false;
     std::string mError;
 

@@ -136,6 +136,96 @@ GlRenderer::GlRenderer(wl_display* display, wl_surface* surface, int buffer_w,
     mReady = true;
 }
 
+// Offscreen/testing path: an EGL pbuffer instead of a Wayland window.
+GlRenderer::GlRenderer(int width, int height, int max_texture_size)
+    : mOffscreen(true), mMaxTexOverride(max_texture_size) {
+    if (width <= 0 || height <= 0) {
+        mError = "invalid offscreen size";
+        return;
+    }
+
+    // Prefer the surfaceless platform so no display server is needed; fall
+    // back to whatever EGL_DEFAULT_DISPLAY resolves to.
+#ifdef EGL_PLATFORM_SURFACELESS_MESA
+    auto getPlatform = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(
+        eglGetProcAddress("eglGetPlatformDisplayEXT"));
+    if (getPlatform)
+        mDisplay = getPlatform(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
+#endif
+    if (mDisplay == EGL_NO_DISPLAY)
+        mDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (mDisplay == EGL_NO_DISPLAY) {
+        mError = "eglGetDisplay failed";
+        return;
+    }
+
+    EGLint major = 0, minor = 0;
+    if (!eglInitialize(mDisplay, &major, &minor)) {
+        mError = "eglInitialize failed";
+        mDisplay = EGL_NO_DISPLAY;
+        return;
+    }
+    if (!eglBindAPI(EGL_OPENGL_ES_API)) {
+        mError = "EGL OpenGL ES API unavailable";
+        cleanup();
+        return;
+    }
+
+    const EGLint config_attrs[] = {
+        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 8,
+        EGL_NONE,
+    };
+    EGLint configs = 0;
+    if (!eglChooseConfig(mDisplay, config_attrs, &mConfig, 1, &configs) ||
+        configs < 1) {
+        const EGLint fallback_attrs[] = {
+            EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+            EGL_NONE,
+        };
+        if (!eglChooseConfig(mDisplay, fallback_attrs, &mConfig, 1, &configs) ||
+            configs < 1) {
+            mError = "no EGL pbuffer config with GLES2";
+            cleanup();
+            return;
+        }
+    }
+
+    const EGLint context_attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+    mContext = eglCreateContext(mDisplay, mConfig, EGL_NO_CONTEXT, context_attrs);
+    if (mContext == EGL_NO_CONTEXT) {
+        mError = "eglCreateContext failed";
+        cleanup();
+        return;
+    }
+
+    const EGLint pbuffer_attrs[] = {EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE};
+    mSurface = eglCreatePbufferSurface(mDisplay, mConfig, pbuffer_attrs);
+    if (mSurface == EGL_NO_SURFACE) {
+        mError = "eglCreatePbufferSurface failed";
+        cleanup();
+        return;
+    }
+    if (!eglMakeCurrent(mDisplay, mSurface, mSurface, mContext)) {
+        mError = "eglMakeCurrent failed";
+        cleanup();
+        return;
+    }
+    mWidth = width;
+    mHeight = height;
+
+    if (!init_gl()) {
+        cleanup();
+        return;
+    }
+    mReady = true;
+}
+
 GlRenderer::~GlRenderer() {
     cleanup();
 }
@@ -271,8 +361,11 @@ bool GlRenderer::init_gl() {
     while (glGetError() != GL_NO_ERROR) {
     }
     // GLES2 guarantees at least 64; keep a tiny floor so bordered tiling
-    // always has at least a 1x1 inner tile.
+    // always has at least a 1x1 inner tile. The offscreen constructor can cap
+    // this further to exercise the tiling path on drivers with large limits.
     mMaxTex = std::max(3, static_cast<int>(max_tex));
+    if (mMaxTexOverride > 0)
+        mMaxTex = std::min(mMaxTex, std::max(3, mMaxTexOverride));
     return true;
 }
 
@@ -499,7 +592,10 @@ void GlRenderer::draw_tiles(const Texture& tex, double origin_x, double origin_y
         const double ty = static_cast<double>(t.y);
         const double tw = static_cast<double>(t.w);
         const double th = static_cast<double>(t.h);
+        // dx/dw are in source-x units, dy/dh in source-y units. A quarter
+        // turn swaps which destination step applies to each source axis.
         double dx = tx, dy = ty, dw = tw, dh = th;
+        double xstep = step_x, ystep = step_y;
         float u_tl, v_tl, u_bl, v_bl, u_tr, v_tr, u_br, v_br;
         switch (rot) {
         case 1: // 90 CW: (sx, sy) -> (H - sy, sx)
@@ -507,6 +603,8 @@ void GlRenderer::draw_tiles(const Texture& tex, double origin_x, double origin_y
             dy = tx;
             dw = th;
             dh = tw;
+            xstep = step_y;
+            ystep = step_x;
             u_tl = t.u0; v_tl = t.v1;
             u_bl = t.u1; v_bl = t.v1;
             u_tr = t.u0; v_tr = t.v0;
@@ -525,6 +623,8 @@ void GlRenderer::draw_tiles(const Texture& tex, double origin_x, double origin_y
             dy = W - (tx + tw);
             dw = th;
             dh = tw;
+            xstep = step_y;
+            ystep = step_x;
             u_tl = t.u1; v_tl = t.v0;
             u_bl = t.u0; v_bl = t.v0;
             u_tr = t.u1; v_tr = t.v1;
@@ -537,10 +637,10 @@ void GlRenderer::draw_tiles(const Texture& tex, double origin_x, double origin_y
             u_br = t.u1; v_br = t.v1;
             break;
         }
-        const double x0 = origin_x + dx * step_x;
-        const double x1 = origin_x + (dx + dw) * step_x;
-        const double y0 = origin_y + dy * step_y;
-        const double y1 = origin_y + (dy + dh) * step_y;
+        const double x0 = origin_x + dx * xstep;
+        const double x1 = origin_x + (dx + dw) * xstep;
+        const double y0 = origin_y + dy * ystep;
+        const double y1 = origin_y + (dy + dh) * ystep;
         if (x1 <= 0.0 || x0 >= static_cast<double>(view_w) || y1 <= 0.0 ||
             y0 >= static_cast<double>(view_h))
             continue;
@@ -586,7 +686,10 @@ bool GlRenderer::sync_overlay(const Frame& f) {
 bool GlRenderer::render(const Frame& f) {
     if (!mReady || f.buf_w <= 0 || f.buf_h <= 0)
         return false;
-    if (f.buf_w != mWidth || f.buf_h != mHeight) {
+    if (mOffscreen) {
+        if (f.buf_w > mWidth || f.buf_h > mHeight)
+            return false;
+    } else if (f.buf_w != mWidth || f.buf_h != mHeight) {
         wl_egl_window_resize(mEglWindow, f.buf_w, f.buf_h, 0, 0);
         mWidth = f.buf_w;
         mHeight = f.buf_h;
@@ -621,10 +724,17 @@ bool GlRenderer::render(const Frame& f) {
         const double step_x = f.scale * s;
         const double step_y = f.scale * s;
         if (step_x > 0.0 && step_y > 0.0) {
+            // Tile coordinates are in selected-level pixels, so scale the
+            // destination step by how many base pixels one level pixel spans
+            // (mip levels are not exactly half the base size at odd edges).
+            const double lvl_x =
+                tex.w > 0 ? static_cast<double>(f.base->w) / tex.w : 1.0;
+            const double lvl_y =
+                tex.h > 0 ? static_cast<double>(f.base->h) / tex.h : 1.0;
             glActiveTexture(GL_TEXTURE0);
             glUniform1f(mPremulLoc, idx > 0 ? 1.0f : 0.0f);
-            draw_tiles(tex, tx, ty, step_x, step_y, f.buf_w, f.buf_h,
-                       f.rotation);
+            draw_tiles(tex, tx, ty, step_x * lvl_x, step_y * lvl_y, f.buf_w,
+                       f.buf_h, f.rotation);
         }
     }
 
@@ -636,11 +746,34 @@ bool GlRenderer::render(const Frame& f) {
         draw_tiles(mOverlayTex, 0.0, 0.0, 1.0, 1.0, f.buf_w, f.buf_h, 0);
     }
 
-    if (eglSwapBuffers(mDisplay, mSurface) != EGL_TRUE) {
-        mError = "eglSwapBuffers failed";
-        return false;
+    if (!mOffscreen) {
+        if (eglSwapBuffers(mDisplay, mSurface) != EGL_TRUE) {
+            mError = "eglSwapBuffers failed";
+            return false;
+        }
     }
     return true;
+}
+
+bool GlRenderer::read_pixels(std::vector<uint8_t>* out) {
+    if (!mOffscreen || !out || mWidth <= 0 || mHeight <= 0)
+        return false;
+    if (!eglMakeCurrent(mDisplay, mSurface, mSurface, mContext)) {
+        mError = "eglMakeCurrent failed during readback";
+        return false;
+    }
+    try {
+        out->resize(static_cast<size_t>(mWidth) * static_cast<size_t>(mHeight) * 4);
+    } catch (const std::bad_alloc&) {
+        return false;
+    } catch (const std::length_error&) {
+        return false;
+    }
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    glReadPixels(0, 0, mWidth, mHeight, GL_RGBA, GL_UNSIGNED_BYTE, out->data());
+    return glGetError() == GL_NO_ERROR;
 }
 
 } // namespace aether
