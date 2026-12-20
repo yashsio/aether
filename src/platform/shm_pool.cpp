@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
 
 namespace aether {
@@ -43,8 +44,13 @@ void ShmPool::destroy() {
 bool ShmPool::create(int w, int h) {
     destroy();
     const size_t stride = static_cast<size_t>(w) * 4;
-    const size_t slot_size = stride * h;
+    const size_t slot_size = stride * static_cast<size_t>(h);
     const size_t total = slot_size * kSlotCount;
+    // wl_shm sizes, strides and offsets are 32-bit; refuse a pool that would
+    // truncate instead of creating buffers at the wrong offsets.
+    if (total > static_cast<size_t>(INT32_MAX) ||
+        stride > static_cast<size_t>(INT32_MAX))
+        return false;
 
     mFd = memfd_create("aether-shm", MFD_CLOEXEC);
     if (mFd < 0)
