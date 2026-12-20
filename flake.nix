@@ -54,6 +54,7 @@
               mesa
               clang-tools
               gdb
+              valgrind
             ];
             shellHook = ''
               echo "ready: cmake -B build && cmake --build build"

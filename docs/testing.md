@@ -54,6 +54,30 @@ UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 Leak detection is enabled; third-party library allocations are expected to be
 clean.
 
+## Static analysis and valgrind
+
+- **clang-tidy** runs with the focused check set in `.clang-tidy`
+  (`bugprone-*`, `performance-*`, `portability-*` plus the Clang analyzer,
+  minus style-only checks). Configure with
+  `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, then:
+  ```sh
+  for f in $(find "$PWD/src" -name '*.cpp'); do
+      clang-tidy -p build "$f"
+  done
+  ```
+  The only remaining reports come from vendored stb headers; clang-tidy
+  cannot filter analyzer path diagnostics inside them, so CI ignores warnings
+  under `third_party/` and fails on everything else.
+- **valgrind** runs both test binaries:
+  ```sh
+  valgrind --error-exitcode=1 --leak-check=full \
+    --errors-for-leak-kinds=definite --track-origins=yes ./build/aether_tests
+  valgrind --error-exitcode=1 --leak-check=full \
+    --errors-for-leak-kinds=definite --track-origins=yes ./build/aether_app_tests
+  ```
+  Both are clean: zero errors and zero definitely-lost bytes. The remaining
+  "possibly lost"/"still reachable" blocks are caches inside librsvg/glib.
+
 ## Fuzzing
 
 Two libFuzzer targets cover the decode paths:
@@ -103,12 +127,14 @@ for the full configurations.
 
 ## CI
 
-`.github/workflows/ci.yml` has two jobs, both in `nix develop`:
+`.github/workflows/ci.yml` has three jobs, all in `nix develop`:
 
 1. **Sanitizers, full**: system codecs plus the GPU backend compiled in, with
    ASan + UBSan.
 2. **Baseline**: all optional codecs and the GPU backend disabled, also with
    ASan + UBSan, guaranteeing the hermetic configuration still builds.
+3. **Analysis**: clang-tidy over `src/` (third-party warnings excluded) and
+   valgrind on both test binaries.
 
 ## GPU renderer tests
 

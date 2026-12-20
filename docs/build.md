@@ -84,7 +84,8 @@ cmake -B build-asan -DCMAKE_BUILD_TYPE=Debug \
 
 `nix develop` provides the full toolchain and every optional codec library
 (libpng, libjpeg-turbo, libtiff, libheif, libjxl, librsvg, cairo, libraw,
-libnsgif, libwebp), plus libglvnd/mesa for the GPU backend.
+libnsgif, libwebp), plus libglvnd/mesa for the GPU backend and clang-tidy,
+valgrind and gdb for analysis.
 
 - `nix build .#default` builds the dynamic package with GPU support enabled
   when EGL is found.
@@ -103,12 +104,13 @@ is absent.
 
 ## CI
 
-GitHub Actions runs two jobs, both inside `nix develop`:
+GitHub Actions runs three jobs, all inside `nix develop`:
 
 1. Full build with system codecs and the GPU backend compiled in, under
    AddressSanitizer + UndefinedBehaviorSanitizer.
 2. Baseline build with all optional codecs and GPU disabled, also under the
    sanitizers, to guarantee the hermetic configuration keeps working.
+3. Analysis: clang-tidy over `src/` and valgrind on the test binaries.
 
 When EGL/GLES2 is found, CTest also runs the offscreen GPU renderer test
 (`gl`, from `tests/test_gl.cpp`); it skips cleanly if no EGL driver can be
