@@ -24,7 +24,8 @@ struct LoadedImage {
     // zoomed past the initial raster resolution.
     std::vector<uint8_t> svg;
 
-    bool animated() const { return anim && anim->frame_count() > 1; }
+    // A source with an unknown frame count (0) is assumed to be animated.
+    bool animated() const { return anim && anim->frame_count() != 1; }
 
     // Approximate resident bytes of the decoded pixels, animation state and
     // source documents. Encoded animation bytes are included once.

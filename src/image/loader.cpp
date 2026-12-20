@@ -44,7 +44,7 @@ bool load_image_file(const std::string& path, LoadedImage* out, std::string* err
             if (!anim->next(&first, &anim_err) || first.img.empty()) {
                 anim.reset();
                 opened = false;
-            } else if (anim->frame_count() <= 1) {
+            } else if (anim->frame_count() == 1) {
                 img = std::move(first.img);
                 anim.reset();
                 opened = false;

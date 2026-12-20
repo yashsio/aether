@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -836,6 +837,65 @@ void test_apng_and_animation_loader() {
     CHECK(!decode_anim_frames(p0.data(), p0.size(), &still, &err));
 }
 
+void test_optional_animations() {
+    using namespace aether;
+    const std::string dir = AETHER_FIXTURE_DIR;
+    std::string err;
+    (void)dir;
+    (void)err;
+
+#ifdef AETHER_HEIF
+    {
+        std::vector<uint8_t> bytes;
+        CHECK(read_file(dir + "/anim.heic", &bytes, &err));
+        std::unique_ptr<AnimationSource> source;
+        err.clear();
+        CHECK(open_animation_source(bytes.data(), bytes.size(), &source, &err));
+        CHECK(source != nullptr);
+        if (source) {
+            // libheif does not expose the sequence frame count up front.
+            CHECK(source->frame_count() == 0);
+            AnimationFrame f;
+            CHECK(source->next(&f, &err) && !f.img.empty());
+            CHECK(f.img.w == 64 && f.img.h == 64);
+            CHECK(f.delay_ms == 100);
+            CHECK(source->next(&f, &err) && !f.img.empty());
+            CHECK(source->restart());
+            CHECK(source->next(&f, &err) && !f.img.empty());
+        }
+    }
+#endif
+
+#ifdef AETHER_JXL
+    {
+        std::vector<uint8_t> bytes;
+        CHECK(read_file(dir + "/anim.jxl", &bytes, &err));
+        std::unique_ptr<AnimationSource> source;
+        err.clear();
+        CHECK(open_animation_source(bytes.data(), bytes.size(), &source, &err));
+        CHECK(source != nullptr);
+        if (source) {
+            CHECK(source->frame_count() == 0); // not exposed in the JXL header
+            AnimationFrame f;
+            CHECK(source->next(&f, &err) && f.img.w == 8 && f.img.h == 8);
+            CHECK(f.delay_ms == 100);
+            CHECK(f.img.px[0] > 200 && f.img.px[1] < 60 && f.img.px[3] == 255);
+            CHECK(source->next(&f, &err) && f.img.w == 8 && f.img.h == 8);
+            CHECK(f.img.px[2] > 200 && f.img.px[0] < 60 && f.img.px[3] == 255);
+            CHECK(source->next(&f, &err) == false && err.empty());
+            CHECK(source->restart());
+            CHECK(source->next(&f, &err) && f.img.px[0] > 200);
+        }
+        // Through the loader the source becomes the active animation.
+        LoadedImage loaded;
+        err.clear();
+        CHECK(load_image_file(dir + "/anim.jxl", &loaded, &err));
+        CHECK(loaded.animated());
+        CHECK(loaded.anim_data.empty() == false);
+    }
+#endif
+}
+
 #ifdef AETHER_WEBP
 void test_animated_webp() {
     using namespace aether;
@@ -1331,6 +1391,7 @@ int main() {
     test_decode_gif_frames();
     test_streaming_gif_source();
     test_apng_and_animation_loader();
+    test_optional_animations();
 #ifdef AETHER_WEBP
     test_animated_webp();
 #endif

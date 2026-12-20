@@ -27,7 +27,9 @@ public:
     virtual ~AnimationSource() = default;
 
     // Number of frames in the animation, known from the header (capped by
-    // limits::kMaxAnimFrames).
+    // limits::kMaxAnimFrames). Container formats that do not expose a frame
+    // count (HEIF sequences, JPEG XL animations) return 0; such a source is
+    // still an animation and is played until next() reports the end.
     virtual int frame_count() const = 0;
 
     // Decode the next sequential frame into *out. At the end of the animation

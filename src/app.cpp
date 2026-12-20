@@ -309,7 +309,9 @@ void App::advance_animation() {
             return;
         }
     }
-    mAnimIndex = (mAnimIndex + 1) % static_cast<size_t>(mLoaded->anim->frame_count());
+    const int frames = mLoaded->anim->frame_count();
+    mAnimIndex = frames > 0 ? (mAnimIndex + 1) % static_cast<size_t>(frames)
+                           : mAnimIndex + 1;
     mAnimFrame = std::move(f.img);
     mAnimNextMs = now_ms() + f.delay_ms;
     rebuild_display();
