@@ -17,6 +17,7 @@ pkgs.mkShell {
     libjpeg_turbo
     libtiff
     libheif
+    libde265
     libjxl
     librsvg
     cairo
@@ -24,6 +25,7 @@ pkgs.mkShell {
     libnsgif
     lcms2
     zlib
+    libsysprof-capture
     libglvnd
     mesa
     llvmPackages.openmp
