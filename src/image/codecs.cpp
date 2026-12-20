@@ -45,6 +45,9 @@ void register_libpng_codec(std::vector<Codec>& v);
 #ifdef AETHER_LIBJPEG
 void register_libjpeg_codec(std::vector<Codec>& v);
 #endif
+#ifdef AETHER_RAW
+void register_raw_codec(std::vector<Codec>& v);
+#endif
 #ifdef AETHER_TIFF
 void register_tiff_codec(std::vector<Codec>& v);
 #endif
@@ -185,6 +188,9 @@ const std::vector<Codec>& codecs() {
 #endif
 #ifdef AETHER_LIBJPEG
         register_libjpeg_codec(v);
+#endif
+#ifdef AETHER_RAW
+        register_raw_codec(v);
 #endif
 #ifdef AETHER_TIFF
         register_tiff_codec(v);

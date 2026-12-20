@@ -930,9 +930,11 @@ void test_optional_codecs() {
                             break;
                         }
                     }
+                    // Call the TIFF codec directly: the registry may try
+                    // other backends (libraw) first and keep their message.
                     Image bad;
                     err.clear();
-                    CHECK(!decode_image(huge.data(), huge.size(), &bad, &err));
+                    CHECK(tiff->decode(huge.data(), huge.size(), &err).empty());
                     CHECK(err.find("too large") != std::string::npos);
                 }
             }
@@ -1086,6 +1088,30 @@ void test_optional_codecs() {
             CHECK(p[0] > 220 && p[1] < 40 && p[2] < 40);
             CHECK(p[3] >= 120 && p[3] <= 136);
         }
+    }
+#endif
+
+#ifdef AETHER_RAW
+    {
+        CHECK(aether::codec_for_extension("dng") != nullptr);
+        std::vector<uint8_t> bytes;
+        const std::string path = std::string(AETHER_FIXTURE_DIR) + "/tiny.dng";
+        CHECK(aether::read_file(path, &bytes, &err));
+        Image img;
+        err.clear();
+        CHECK(aether::decode_image(bytes.data(), bytes.size(), &img, &err));
+        CHECK(img.w == 32 && img.h == 32);
+        if (img.w == 32 && img.h == 32) {
+            uint8_t p[4];
+            get(img, 16, 16, p);
+            CHECK(p[3] == 255);
+            CHECK(p[0] + p[1] + p[2] > 0);
+        }
+        // Truncated RAW data fails cleanly (and still falls through to TIFF).
+        Image bad;
+        err.clear();
+        CHECK(!aether::decode_image(bytes.data(), 40, &bad, &err));
+        CHECK(!err.empty());
     }
 #endif
 }

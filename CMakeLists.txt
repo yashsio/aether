@@ -85,6 +85,7 @@ option(AETHER_WEBP_FETCH "Download libwebp when no system copy is found" OFF)
 option(AETHER_WEBP_SYSTEM "Deprecated: system libwebp is always preferred" ON)
 option(AETHER_PNG "Use system libpng for PNG when available" ON)
 option(AETHER_JPEG "Use system libjpeg-turbo for JPEG when available" ON)
+option(AETHER_RAW "Enable camera RAW via system libraw when available" ON)
 option(AETHER_TIFF "Enable TIFF via system libtiff when available" ON)
 option(AETHER_HEIF "Enable HEIF/AVIF via system libheif when available" ON)
 option(AETHER_JXL "Enable JPEG XL via system libjxl when available" ON)
@@ -148,6 +149,9 @@ endfunction()
 # baseline stb/nanosvg codecs remain available for common formats.
 aether_add_optional_codec(AETHER_PNG libpng AETHER_LIBPNG src/image/codec_libpng.cpp)
 aether_add_optional_codec(AETHER_JPEG libjpeg AETHER_LIBJPEG src/image/codec_libjpeg.cpp)
+# RAW before TIFF: TIFF-based raws (DNG, NEF, CR2, ...) should reach libraw
+# first; plain TIFFs are rejected by libraw and fall through to libtiff.
+aether_add_optional_codec(AETHER_RAW libraw AETHER_RAW src/image/codec_raw.cpp)
 aether_add_optional_codec(AETHER_TIFF libtiff-4 AETHER_TIFF src/image/codec_tiff.cpp)
 aether_add_optional_codec(AETHER_HEIF libheif AETHER_HEIF src/image/codec_heif.cpp)
 aether_add_optional_codec(AETHER_JXL libjxl AETHER_JXL src/image/codec_jxl.cpp)
@@ -235,6 +239,8 @@ install(FILES assets/aether.svg
 enable_testing()
 add_executable(aether_tests tests/test_ops.cpp)
 target_link_libraries(aether_tests PRIVATE aether_core)
+target_compile_definitions(aether_tests PRIVATE
+    AETHER_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
 add_test(NAME ops COMMAND aether_tests)
 
 add_executable(aether_app_tests tests/test_app.cpp)
