@@ -9,7 +9,18 @@
 #include "text/text.hpp"
 #include "image/trash.hpp"
 
+#ifdef AETHER_LCMS2
+#include "image/color.hpp"
+#endif
+
 #include <sys/stat.h>
+
+#ifdef AETHER_LCMS2
+#include <lcms2.h>
+#ifdef AETHER_ZLIB
+#include <zlib.h>
+#endif
+#endif
 
 #include <cstdlib>
 #include <cstdio>
@@ -1199,6 +1210,190 @@ void test_mip_selection() {
     CHECK(mip_level_for_scale(-1.0, 5) == 0);
 }
 
+#ifdef AETHER_LCMS2
+// Display-P3-like RGB profile used as a wide-gamut reference.
+std::vector<uint8_t> make_p3_profile() {
+    cmsCIExyY white{0.3127, 0.3290, 1.0};
+    cmsCIExyYTRIPLE prim{{0.680, 0.320, 1.0}, {0.265, 0.690, 1.0}, {0.150, 0.060, 1.0}};
+    cmsToneCurve* gamma = cmsBuildGamma(nullptr, 2.2);
+    cmsToneCurve* curves[3] = {gamma, gamma, gamma};
+    cmsHPROFILE profile = cmsCreateRGBProfile(&white, &prim, curves);
+    std::vector<uint8_t> out;
+    if (profile) {
+        cmsUInt32Number len = 0;
+        cmsSaveProfileToMem(profile, nullptr, &len);
+        out.resize(len);
+        cmsSaveProfileToMem(profile, out.data(), &len);
+        out.resize(len);
+        cmsCloseProfile(profile);
+    }
+    cmsFreeToneCurve(gamma);
+    return out;
+}
+
+void test_color_management() {
+    using namespace aether;
+    const std::vector<uint8_t> p3 = make_p3_profile();
+    CHECK(!p3.empty());
+
+    Image img = Image::create(2, 1);
+    put(img, 0, 0, 200, 100, 50, 255);
+    put(img, 1, 0, 200, 100, 50, 128);
+    std::string err;
+    CHECK(color_manage_image(p3, &img, &err));
+    uint8_t p[4];
+    get(img, 0, 0, p);
+    // Display-P3 (200,100,50) -> sRGB, cross-checked with ImageMagick.
+    CHECK(std::abs(static_cast<int>(p[0]) - 216) <= 1);
+    CHECK(std::abs(static_cast<int>(p[1]) - 93) <= 1);
+    CHECK(std::abs(static_cast<int>(p[2]) - 24) <= 1);
+    CHECK(p[3] == 255);
+    get(img, 1, 0, p);
+    CHECK(p[3] == 128); // alpha is preserved
+
+    // An invalid profile is a best-effort failure: pixels stay untouched.
+    const Image untouched = img;
+    const std::vector<uint8_t> junk(32, 0xAB);
+    CHECK(!color_manage_image(junk, &img, &err));
+    CHECK(img.px == untouched.px);
+}
+
+void test_icc_extraction() {
+    using namespace aether;
+    const std::vector<uint8_t> profile = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+
+    // JPEG APP2 segments, split and out of order: they must be reassembled.
+    {
+        std::vector<uint8_t> jpg = {0xFF, 0xD8};
+        const auto app2 = [&](int seq, int count, const std::vector<uint8_t>& part) {
+            const size_t len = 2 + 12 + 2 + part.size();
+            jpg.insert(jpg.end(), {0xFF, 0xE2, static_cast<uint8_t>(len >> 8),
+                                   static_cast<uint8_t>(len)});
+            const char tag[12] = {'I', 'C', 'C', '_', 'P', 'R', 'O', 'F', 'I', 'L', 'E', 0};
+            jpg.insert(jpg.end(), tag, tag + 12);
+            jpg.push_back(static_cast<uint8_t>(seq));
+            jpg.push_back(static_cast<uint8_t>(count));
+            jpg.insert(jpg.end(), part.begin(), part.end());
+        };
+        app2(2, 2, {9, 10, 11, 12, 13, 14, 15, 16});
+        app2(1, 2, {1, 2, 3, 4, 5, 6, 7, 8});
+        jpg.insert(jpg.end(), {0xFF, 0xD9});
+        CHECK(extract_icc_profile(jpg.data(), jpg.size()) == profile);
+    }
+
+#ifdef AETHER_ZLIB
+    // PNG iCCP (name, compression method, zlib stream) with a chunk CRC.
+    {
+        uLongf bound = compressBound(static_cast<uLong>(profile.size()));
+        std::vector<uint8_t> z(bound);
+        CHECK(compress(z.data(), &bound, profile.data(), static_cast<uLong>(profile.size())) == Z_OK);
+        z.resize(bound);
+        std::vector<uint8_t> chunk = {'t', 'e', 's', 't', 0, 0};
+        chunk.insert(chunk.end(), z.begin(), z.end());
+
+        std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+        const auto push_be = [&](uint32_t v) {
+            png.insert(png.end(), {static_cast<uint8_t>(v >> 24),
+                                   static_cast<uint8_t>(v >> 16),
+                                   static_cast<uint8_t>(v >> 8),
+                                   static_cast<uint8_t>(v)});
+        };
+        push_be(static_cast<uint32_t>(chunk.size()));
+        const size_t type_at = png.size();
+        png.insert(png.end(), {'i', 'C', 'C', 'P'});
+        png.insert(png.end(), chunk.begin(), chunk.end());
+        push_be(static_cast<uint32_t>(crc32(0, png.data() + type_at, 4 + chunk.size())));
+        png.insert(png.end(), {'I', 'E', 'N', 'D'});
+        CHECK(extract_icc_profile(png.data(), png.size()) == profile);
+    }
+#endif
+
+    // WebP ICCP chunk.
+    {
+        std::vector<uint8_t> webp = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P',
+                                    'I', 'C', 'C', 'P'};
+        const uint32_t len = static_cast<uint32_t>(profile.size());
+        webp.insert(webp.end(), {static_cast<uint8_t>(len), static_cast<uint8_t>(len >> 8),
+                                 static_cast<uint8_t>(len >> 16),
+                                 static_cast<uint8_t>(len >> 24)});
+        webp.insert(webp.end(), profile.begin(), profile.end());
+        if (len & 1)
+            webp.push_back(0);
+        CHECK(extract_icc_profile(webp.data(), webp.size()) == profile);
+    }
+
+    // HEIF/AVIF: ftyp + meta (FullBox) -> iprp -> ipco -> colr('prof').
+    {
+        const auto box = [](const char* type, const std::vector<uint8_t>& payload) {
+            std::vector<uint8_t> b;
+            const uint32_t sz = static_cast<uint32_t>(8 + payload.size());
+            b.insert(b.end(), {static_cast<uint8_t>(sz >> 24),
+                               static_cast<uint8_t>(sz >> 16),
+                               static_cast<uint8_t>(sz >> 8), static_cast<uint8_t>(sz)});
+            b.insert(b.end(), type, type + 4);
+            b.insert(b.end(), payload.begin(), payload.end());
+            return b;
+        };
+        std::vector<uint8_t> colr_payload = {'p', 'r', 'o', 'f'};
+        colr_payload.insert(colr_payload.end(), profile.begin(), profile.end());
+        const std::vector<uint8_t> ipco = box("ipco", box("colr", colr_payload));
+        const std::vector<uint8_t> iprp = box("iprp", ipco);
+        std::vector<uint8_t> meta_payload = {0, 0, 0, 0}; // FullBox version/flags
+        meta_payload.insert(meta_payload.end(), iprp.begin(), iprp.end());
+        std::vector<uint8_t> file = box("ftyp", {'h', 'e', 'i', 'c', 0, 0, 0, 0});
+        const std::vector<uint8_t> meta = box("meta", meta_payload);
+        file.insert(file.end(), meta.begin(), meta.end());
+        CHECK(extract_icc_profile(file.data(), file.size()) == profile);
+    }
+
+    // No profile, and unsupported containers.
+    CHECK(extract_icc_profile(nullptr, 0).empty());
+    const uint8_t plain[] = {'I', 'I', 42, 0, 8, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(extract_icc_profile(plain, sizeof(plain)).empty());
+
+    // End to end: a JPEG tagged with a real wide-gamut profile is converted
+    // on load instead of being shown as if it were sRGB.
+    const Codec* jpg = codec_for_extension("jpg");
+    if (jpg && jpg->encode) {
+        Image src = Image::create(4, 4);
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+                put(src, x, y, 200, 100, 50, 255);
+        std::string e;
+        const std::vector<uint8_t> bytes = jpg->encode(src, &e);
+        CHECK(!bytes.empty());
+        CHECK(extract_icc_profile(bytes.data(), bytes.size()).empty());
+
+        const std::vector<uint8_t> p3 = make_p3_profile();
+        const size_t len = 2 + 12 + 2 + p3.size();
+        std::vector<uint8_t> tagged(bytes.begin(), bytes.begin() + 2);
+        tagged.insert(tagged.end(), {0xFF, 0xE2, static_cast<uint8_t>(len >> 8),
+                                     static_cast<uint8_t>(len)});
+        const char tag[12] = {'I', 'C', 'C', '_', 'P', 'R', 'O', 'F', 'I', 'L', 'E', 0};
+        tagged.insert(tagged.end(), tag, tag + 12);
+        tagged.insert(tagged.end(), {1, 1});
+        tagged.insert(tagged.end(), p3.begin(), p3.end());
+        tagged.insert(tagged.end(), bytes.begin() + 2, bytes.end());
+
+        const std::string path = "aether_icc_test.jpg";
+        FILE* fp = std::fopen(path.c_str(), "wb");
+        CHECK(fp != nullptr);
+        if (fp) {
+            std::fwrite(tagged.data(), 1, tagged.size(), fp);
+            std::fclose(fp);
+        }
+        LoadedImage loaded;
+        CHECK(load_image_file(path, &loaded, &e));
+        uint8_t px[4];
+        get(loaded.still, 2, 2, px);
+        CHECK(std::abs(static_cast<int>(px[0]) - 216) <= 3);
+        CHECK(std::abs(static_cast<int>(px[1]) - 93) <= 3);
+        CHECK(std::abs(static_cast<int>(px[2]) - 24) <= 3);
+        std::remove(path.c_str());
+    }
+}
+#endif
+
 void test_render_rotation() {
     using namespace aether;
     Image src = Image::create(3, 2);
@@ -1402,6 +1597,10 @@ int main() {
     test_trash();
     test_decode_limits();
     test_mip_selection();
+#ifdef AETHER_LCMS2
+    test_color_management();
+    test_icc_extraction();
+#endif
     test_render_rotation();
     test_render_is_opaque();
     if (g_failures) {

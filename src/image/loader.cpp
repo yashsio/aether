@@ -2,10 +2,45 @@
 
 #include "image/codecs.hpp"
 
+#ifdef AETHER_LCMS2
+#include "image/color.hpp"
+
+#include <memory>
+#endif
+
 #include <new>
 #include <stdexcept>
 
 namespace aether {
+
+#ifdef AETHER_LCMS2
+namespace {
+
+// Applies the container's ICC profile to every streamed animation frame, so
+// animated wide-gamut HEIF/JXL files match their still rendering.
+class ColorManagedSource : public AnimationSource {
+public:
+    ColorManagedSource(std::unique_ptr<AnimationSource> inner, std::vector<uint8_t> icc)
+        : mInner(std::move(inner)), mIcc(std::move(icc)) {}
+
+    int frame_count() const override { return mInner->frame_count(); }
+    bool next(AnimationFrame* out, std::string* err) override {
+        if (!mInner->next(out, err))
+            return false;
+        if (!out->img.empty())
+            color_manage_image(mIcc, &out->img, nullptr);
+        return true;
+    }
+    bool restart() override { return mInner->restart(); }
+    size_t memory_bytes() const override { return mInner->memory_bytes() + mIcc.size(); }
+
+private:
+    std::unique_ptr<AnimationSource> mInner;
+    std::vector<uint8_t> mIcc;
+};
+
+} // namespace
+#endif
 
 size_t LoadedImage::bytes() const {
     size_t n = still.px.size();
@@ -30,6 +65,10 @@ bool load_image_file(const std::string& path, LoadedImage* out, std::string* err
     }
 
     const bool svg_source = is_svg_data(bytes.data(), bytes.size());
+#ifdef AETHER_LCMS2
+    // Extracted once for both the still path and streamed animation frames.
+    const std::vector<uint8_t> icc = extract_icc_profile(bytes.data(), bytes.size());
+#endif
     Image img;
     std::unique_ptr<AnimationSource> anim;
     AnimationFrame first;
@@ -82,6 +121,12 @@ bool load_image_file(const std::string& path, LoadedImage* out, std::string* err
 
     if (opened && anim) {
         out->still = std::move(first.img);
+#ifdef AETHER_LCMS2
+        if (!icc.empty()) {
+            color_manage_image(icc, &out->still, nullptr);
+            anim = std::make_unique<ColorManagedSource>(std::move(anim), icc);
+        }
+#endif
         out->anim_delay_ms = first.delay_ms;
         out->anim = std::move(anim);
         out->anim_data = std::move(bytes);
@@ -90,6 +135,12 @@ bool load_image_file(const std::string& path, LoadedImage* out, std::string* err
     }
 
     out->still = std::move(img);
+#ifdef AETHER_LCMS2
+    // Best effort: an unreadable or unsupported profile leaves the pixels as
+    // decoded rather than failing the image.
+    if (!icc.empty())
+        color_manage_image(icc, &out->still, nullptr);
+#endif
     out->anim.reset();
     out->anim_data.clear();
     if (svg_source)

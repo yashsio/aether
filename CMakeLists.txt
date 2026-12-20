@@ -91,6 +91,7 @@ option(AETHER_HEIF "Enable HEIF/AVIF via system libheif when available" ON)
 option(AETHER_JXL "Enable JPEG XL via system libjxl when available" ON)
 option(AETHER_RSVG "Enable full SVG via system librsvg when available" ON)
 option(AETHER_GL "Use the EGL/GLES2 renderer when available (falls back to wl_shm)" ON)
+option(AETHER_COLOR "Convert embedded ICC profiles to sRGB when lcms2 is available" ON)
 # libFuzzer targets for the image decoders (dev only). Requires Clang.
 option(AETHER_FUZZ "Build libFuzzer targets for the image decoders" OFF)
 if(AETHER_FUZZ)
@@ -196,6 +197,29 @@ endif()
 
 message(STATUS "Image codecs:")
 message(STATUS "${AETHER_CODEC_STATUS}")
+
+# Optional color management: convert embedded ICC profiles to sRGB before
+# display. zlib enables PNG iCCP extraction.
+if(AETHER_COLOR)
+    pkg_check_modules(LCMS2 QUIET IMPORTED_TARGET lcms2)
+else()
+    set(LCMS2_FOUND FALSE)
+endif()
+if(LCMS2_FOUND)
+    target_sources(aether_core PRIVATE src/image/color.cpp)
+    target_compile_definitions(aether_core PUBLIC AETHER_LCMS2=1)
+    target_link_libraries(aether_core PUBLIC PkgConfig::LCMS2)
+    pkg_check_modules(ZLIB QUIET IMPORTED_TARGET zlib)
+    if(ZLIB_FOUND)
+        target_compile_definitions(aether_core PUBLIC AETHER_ZLIB=1)
+        target_link_libraries(aether_core PUBLIC PkgConfig::ZLIB)
+    endif()
+    message(STATUS "Color management: lcms2 (embedded ICC profiles -> sRGB)")
+elseif(AETHER_COLOR)
+    message(STATUS "Color management: lcms2 not found; ICC profiles are ignored")
+else()
+    message(STATUS "Color management: disabled")
+endif()
 
 add_executable(aether
     src/main.cpp
