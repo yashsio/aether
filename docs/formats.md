@@ -34,6 +34,7 @@ fallback.
 | --- | --- | --- | --- | --- | --- | --- |
 | libpng | `AETHER_PNG` | `AETHER_LIBPNG` | `png` | yes, preferred | yes | APNG |
 | libjpeg-turbo | `AETHER_JPEG` | `AETHER_LIBJPEG` | `jpg`, `jpeg`, `jpe` | yes, preferred | yes | - |
+| libraw | `AETHER_RAW` | `AETHER_RAW` | `dng`, `cr2`, `cr3`, `nef`, `arw`, `raf`, `rw2`, `orf`, `pef`, ... | yes | - | - |
 | libtiff | `AETHER_TIFF` | `AETHER_TIFF` | `tif`, `tiff` | yes | yes | - |
 | libheif | `AETHER_HEIF` | `AETHER_HEIF` | `heic`, `heif`, `avif` | yes | - | first frame only |
 | libjxl | `AETHER_JXL` | `AETHER_JXL` | `jxl` | yes | - | first frame only |
@@ -51,6 +52,10 @@ Notes:
   fall back to nanosvg.
 - libheif handles HEIC/HEIF stills and AVIF. libjxl decodes the first frame of
   an animation only.
+- libraw handles camera RAW, including TIFF-based containers (DNG, CR2, NEF,
+  ARW, ...). It is registered before libtiff: libraw parses the TIFF header,
+  rejects ordinary TIFFs and they fall through to libtiff. RAW has no encoder,
+  so saving a rotation of a RAW file fails cleanly.
 - TIFF dimensions are checked before allocating the raster.
 
 ## Encoders

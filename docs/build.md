@@ -38,6 +38,7 @@ cmake --install build --prefix ~/.local
 | `AETHER_WEBP_SYSTEM` | `ON` | Deprecated compatibility alias; system libwebp is always preferred |
 | `AETHER_PNG` | `ON` | Prefer system libpng for PNG |
 | `AETHER_JPEG` | `ON` | Prefer system libjpeg-turbo for JPEG |
+| `AETHER_RAW` | `ON` | Camera RAW through system libraw |
 | `AETHER_TIFF` | `ON` | TIFF through system libtiff |
 | `AETHER_HEIF` | `ON` | HEIC/HEIF/AVIF through system libheif |
 | `AETHER_JXL` | `ON` | JPEG XL through system libjxl |

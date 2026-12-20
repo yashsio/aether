@@ -13,7 +13,7 @@ at configure time.
 ## Highlights
 
 - **Formats**: PNG, JPEG, BMP, TGA, GIF, HDR, PSD, PNM, PIC and SVG out of the
-  box; optional TIFF, HEIF/AVIF, JPEG XL and WebP, plus preferred
+  box; optional TIFF, HEIF/AVIF, JPEG XL, WebP and camera RAW, plus preferred
   libpng/libjpeg-turbo/librsvg backends when installed.
 - **Animations**: animated GIF, APNG and WebP stream frame by frame.
 - **Viewing**: fit/1:1, zoom, pan, drag and drop, rotate with lossless atomic

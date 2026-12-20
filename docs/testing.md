@@ -15,8 +15,9 @@ ctest --test-dir build --output-on-failure
 - Animated GIF/APNG/WebP decoding plus the streaming `AnimationSource`
   interface (frame counts, restart, pixel caps).
 - Optional system codecs when compiled in: TIFF round-trip and oversized-IFD
-  rejection, embedded HEIC and JXL fixtures, librsvg CSS styling and
-  straight-alpha output.
+  rejection, embedded HEIC and JXL fixtures, a generated DNG fixture for RAW
+  (`tests/fixtures/tiny.dng`, reproducible with `make_dng.py`), librsvg CSS
+  styling and straight-alpha output.
 - File reading limits, decode limits and truncated-input handling.
 - Trash moves.
 - Renderer invariants: every output pixel is opaque, partial redraw behavior,
