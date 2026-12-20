@@ -67,7 +67,9 @@ Enabled at build time when `AETHER_GL` is on and the `egl`, `glesv2` and
   (`rgb * a`, straight-alpha level 0 / overlay). Blending is
   `GL_ONE, GL_ONE_MINUS_SRC_ALPHA` for both cases.
 - Each image level (base plus every CPU mip) is uploaded as a texture when the
-  source data changes, tracked by data pointers and dimensions.
+  source data changes, tracked by data pointers and dimensions. Storage is
+  reused when the dimensions are unchanged (`glTexSubImage2D`), so animation
+  frames only replace texels instead of reallocating every texture.
 - The overlay RGBA image is cached by a key of its text, buffer scale and
   buffer dimensions, so it is only re-rasterized and re-uploaded when it
   actually changes.
