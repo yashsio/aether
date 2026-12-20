@@ -92,6 +92,27 @@ for the remaining frames. Frames are decoded on demand as the animation timer
 fires, so a long animation never materializes every frame in memory. The
 encoded bytes stay alive for the lifetime of the source (`anim_data`).
 
+## Color management
+
+Embedded ICC profiles are converted to sRGB before display when Aether is built
+with lcms2 (`AETHER_COLOR`, on by default). Profiles are extracted from:
+
+| Container | Where the profile lives |
+| --- | --- |
+| JPEG | `APP2` segments with the `ICC_PROFILE` identifier (multi-segment profiles are reassembled) |
+| PNG | `iCCP` chunk (requires zlib) |
+| WebP | `ICCP` RIFF chunk |
+| HEIF/AVIF | `colr` box of type `prof`/`rICC` in the item properties |
+
+The conversion preserves alpha, applies to streamed animation frames as well,
+and is best-effort: an invalid or unsupported profile leaves the decoded pixels
+unchanged rather than failing the image. Colorspace hints that only exist in
+EXIF (for example an Adobe RGB JPEG without an embedded profile) are not
+guessed.
+
+Aether converts to sRGB and lets the compositor treat the buffer as sRGB; it
+does not negotiate an output color space through `wp_color_manager_v1`.
+
 ## EXIF orientation
 
 JPEG and PNG decode paths read EXIF orientation and apply it so pixels are

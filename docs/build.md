@@ -32,6 +32,7 @@ cmake --install build --prefix ~/.local
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `AETHER_GL` | `ON` | Use EGL/GLES2 presentation when the modules are found |
+| `AETHER_COLOR` | `ON` | Convert embedded ICC profiles to sRGB when lcms2 is found |
 | `AETHER_FUZZ` | `OFF` | Build libFuzzer targets (requires Clang; see [testing.md](testing.md)) |
 | `AETHER_WEBP` | `ON` | Enable WebP if system libwebp is found |
 | `AETHER_WEBP_FETCH` | `OFF` | Download pinned libwebp 1.6.0 if no system copy exists |
@@ -59,12 +60,14 @@ ever `REQUIRED`. Configure prints a summary such as:
 
 ## Useful configurations
 
-Baseline, fully hermetic (no optional codecs, CPU rendering only):
+Baseline, fully hermetic (no optional codecs, no color management, CPU
+rendering only):
 
 ```sh
 cmake -B build-baseline \
-  -DAETHER_GL=OFF -DAETHER_WEBP=OFF -DAETHER_PNG=OFF -DAETHER_JPEG=OFF \
-  -DAETHER_TIFF=OFF -DAETHER_HEIF=OFF -DAETHER_JXL=OFF -DAETHER_RSVG=OFF
+  -DAETHER_GL=OFF -DAETHER_COLOR=OFF -DAETHER_WEBP=OFF -DAETHER_PNG=OFF \
+  -DAETHER_JPEG=OFF -DAETHER_TIFF=OFF -DAETHER_HEIF=OFF -DAETHER_JXL=OFF \
+  -DAETHER_RSVG=OFF
 ```
 
 Everything available on the machine, CPU renderer:

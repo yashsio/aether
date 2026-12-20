@@ -24,6 +24,10 @@ ctest --test-dir build --output-on-failure
 - Renderer invariants: every output pixel is opaque, partial redraw behavior,
   overlay CPU/GPU equivalence, and rotated presentation at 1:1 and at scaled
   offsets compared against pre-rotated reference rendering.
+- Color management (when lcms2 is enabled): ICC extraction from synthetic
+  JPEG/PNG/WebP/HEIF containers, wide-gamut conversion with alpha preservation
+  against ImageMagick-cross-checked reference values, invalid-profile
+  handling, and an end-to-end tagged JPEG load.
 
 ### `tests/test_app.cpp` (state machine)
 
@@ -143,7 +147,7 @@ Recommended before releasing a change:
 | --- | --- | --- | --- |
 | Full, GL on | all | on | no |
 | Full, GL off | all | off | no |
-| Baseline | none | off | no |
+| Baseline | none, color off | off | no |
 | Full, GL on | all | on | ASan + UBSan |
 | Baseline | none | off | ASan + UBSan |
 | Nix package | flake defaults | dynamic: on, static: off | - |
@@ -158,8 +162,9 @@ for the full configurations.
 
 1. **Sanitizers, full**: system codecs plus the GPU backend compiled in, with
    ASan + UBSan.
-2. **Baseline**: all optional codecs and the GPU backend disabled, also with
-   ASan + UBSan, guaranteeing the hermetic configuration still builds.
+2. **Baseline**: all optional codecs, color management and the GPU backend
+   disabled, also with ASan + UBSan, guaranteeing the hermetic configuration
+   still builds.
 3. **Analysis**: clang-tidy over `src/` (third-party warnings excluded) and
    valgrind on both test binaries.
 

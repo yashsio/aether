@@ -21,6 +21,9 @@ at configure time.
 - **HiDPI**: integer and fractional (`wp_fractional_scale_v1`) scaling.
 - **Safety**: file, dimension, frame and pixel limits; EXIF orientation;
   recoverable trash deletes; bounded LRU cache.
+- **Color management**: embedded ICC profiles (JPEG, PNG, WebP, HEIF/AVIF) are
+  converted to sRGB with lcms2 when available, so wide-gamut photos display
+  with their intended colors.
 
 ## Build
 
