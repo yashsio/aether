@@ -15,10 +15,13 @@
         version = "0.2.0";
         src = ./.;
         nativeBuildInputs = with pkgs; [ cmake pkg-config wayland-scanner wayland-protocols ];
-        buildInputs = with pkgs; [ wayland libxkbcommon libffi libwebp ];
+        buildInputs = with pkgs; [ wayland libxkbcommon libffi libwebp libglvnd mesa ];
         cmakeBuildType = "Release";
         # FetchContent needs the network, which the Nix sandbox lacks.
-        cmakeFlags = [ "-DAETHER_WEBP_SYSTEM=ON" ];
+        # The dynamic build enables EGL/GLES2 by default when found; static
+        # binaries explicitly stay on the CPU/wl_shm path.
+        cmakeFlags = [ "-DAETHER_WEBP_SYSTEM=ON" ]
+          ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isStatic "-DAETHER_GL=OFF";
         doCheck = true;
       };
     in
@@ -38,8 +41,21 @@
               libxkbcommon
               libffi
               libwebp
+              libpng
+              libjpeg_turbo
+              libtiff
+              libheif
+              libjxl
+              librsvg
+              cairo
+              libraw
+              libnsgif
+              libglvnd
+              mesa
+              llvmPackages.openmp
               clang-tools
               gdb
+              valgrind
             ];
             shellHook = ''
               echo "ready: cmake -B build && cmake --build build"

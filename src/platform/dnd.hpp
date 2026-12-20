@@ -35,7 +35,6 @@ private:
 
     void destroy_offer(wl_data_offer*& offer);
 
-    Connection& mConn;
     Events& mEvents;
     Window& mWindow;
 

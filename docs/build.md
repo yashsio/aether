@@ -1,0 +1,121 @@
+# Building
+
+## Requirements
+
+- C++17 compiler (GCC or Clang) and CMake >= 3.16
+- `pkg-config`
+- Wayland development files:
+  - `wayland-client`, `wayland-cursor`
+  - `wayland-scanner` and `wayland-protocols` (build time)
+  - `libxkbcommon`
+  - `libffi` (transitive dependency of `wayland-client`)
+- Optional: EGL/GLES2 (`egl`, `glesv2`, `wayland-egl`) for the GPU renderer
+- Optional: any of the system codec libraries listed in
+  [formats.md](formats.md)
+
+## Quick start
+
+```sh
+cmake -B build
+cmake --build build -j"$(nproc)"
+./build/aether path/to/photo.jpg
+```
+
+Install the binary, desktop entry, icon and MIME associations:
+
+```sh
+cmake --install build --prefix ~/.local
+```
+
+## CMake options
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `AETHER_GL` | `ON` | Use EGL/GLES2 presentation when the modules are found |
+| `AETHER_COLOR` | `ON` | Convert embedded ICC profiles to sRGB when lcms2 is found |
+| `AETHER_FUZZ` | `OFF` | Build libFuzzer targets (requires Clang; see [testing.md](testing.md)) |
+| `AETHER_WEBP` | `ON` | Enable WebP if system libwebp is found |
+| `AETHER_WEBP_FETCH` | `OFF` | Download pinned libwebp 1.6.0 if no system copy exists |
+| `AETHER_WEBP_SYSTEM` | `ON` | Deprecated compatibility alias; system libwebp is always preferred |
+| `AETHER_PNG` | `ON` | Prefer system libpng for PNG |
+| `AETHER_JPEG` | `ON` | Prefer system libjpeg-turbo for JPEG |
+| `AETHER_RAW` | `ON` | Camera RAW through system libraw |
+| `AETHER_TIFF` | `ON` | TIFF through system libtiff |
+| `AETHER_HEIF` | `ON` | HEIC/HEIF/AVIF through system libheif |
+| `AETHER_JXL` | `ON` | JPEG XL through system libjxl |
+| `AETHER_RSVG` | `ON` | Full SVG through system librsvg |
+
+Every codec library is probed with `pkg_check_modules(... QUIET ...)`; none is
+ever `REQUIRED`. Configure prints a summary such as:
+
+```
+-- Image codecs:
+  stb/nanosvg: built-in baseline (png, jpeg, bmp, tga, gif, hdr, psd, pnm, svg)
+  AETHER_LIBPNG: system libpng (1.6.58)
+  AETHER_TIFF: system libtiff-4 (4.7.2)
+  AETHER_HEIF: system libheif (1.23.5)
+  ...
+-- GPU rendering: EGL/GLES2 enabled (runtime fallback: wl_shm)
+```
+
+## Useful configurations
+
+Baseline, fully hermetic (no optional codecs, no color management, CPU
+rendering only):
+
+```sh
+cmake -B build-baseline \
+  -DAETHER_GL=OFF -DAETHER_COLOR=OFF -DAETHER_WEBP=OFF -DAETHER_PNG=OFF \
+  -DAETHER_JPEG=OFF -DAETHER_TIFF=OFF -DAETHER_HEIF=OFF -DAETHER_JXL=OFF \
+  -DAETHER_RSVG=OFF
+```
+
+Everything available on the machine, CPU renderer:
+
+```sh
+cmake -B build-cpu -DAETHER_GL=OFF
+```
+
+Sanitizer build:
+
+```sh
+cmake -B build-asan -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+  -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+```
+
+## The Nix flake
+
+`nix develop` provides the full toolchain and every optional codec library
+(libpng, libjpeg-turbo, libtiff, libheif, libjxl, librsvg, cairo, libraw,
+libnsgif, libwebp), plus libglvnd/mesa for the GPU backend and clang-tidy,
+valgrind and gdb for analysis.
+
+- `nix build .#default` builds the dynamic package with GPU support enabled
+  when EGL is found.
+- `nix build .#static` builds a static binary; it explicitly passes
+  `-DAETHER_GL=OFF` because EGL/GLES2 does not make sense for the static
+  package. The static package may be unsupported on some hosts depending on
+  the static libc support of the platform.
+
+## WebP without a system copy
+
+WebP is the only format with no built-in fallback. `AETHER_WEBP_FETCH=ON`
+fetches the pinned libwebp 1.6.0 tarball (SHA-256 verified) with CMake
+`FetchContent`, which needs network access at configure time. The default
+`OFF` keeps configuration hermetic and simply disables WebP when the library
+is absent.
+
+## CI
+
+GitHub Actions runs three jobs, all inside `nix develop`:
+
+1. Full build with system codecs and the GPU backend compiled in, under
+   AddressSanitizer + UndefinedBehaviorSanitizer.
+2. Baseline build with all optional codecs and GPU disabled, also under the
+   sanitizers, to guarantee the hermetic configuration keeps working.
+3. Analysis: clang-tidy over `src/` and valgrind on the test binaries.
+
+When EGL/GLES2 is found, CTest also runs the offscreen GPU renderer test
+(`gl`, from `tests/test_gl.cpp`); it skips cleanly if no EGL driver can be
+initialized at runtime.

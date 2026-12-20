@@ -1,0 +1,27 @@
+---
+# Focused static analysis for Aether.
+#
+# These are correctness/performance checks that the codebase is expected to
+# pass; purely stylistic families (readability-*, modernize-*) are left out to
+# keep the signal high. Run from a build directory configured with
+# -DCMAKE_EXPORT_COMPILE_COMMANDS=ON:
+#
+#   run-clang-tidy -p build 'src/.*\.cpp$'
+#
+Checks: >
+  bugprone-*,
+  performance-*,
+  portability-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-narrowing-conversions,
+  -bugprone-reserved-identifier,
+  -bugprone-signal-handler,
+  -bugprone-branch-clone,
+  -performance-enum-size,
+  -performance-inefficient-string-concatenation,
+  -portability-avoid-pragma-once,
+  -portability-simd-intrinsics
+WarningsAsErrors: ''
+HeaderFilterRegex: '^.*/src/.*\.(hpp|h)$'
+FormatStyle: none

@@ -90,7 +90,7 @@ std::vector<std::string> parse_uri_list(const std::string& raw) {
 } // namespace
 
 Dnd::Dnd(Connection& conn, Events& events, Window& window)
-    : mConn(conn), mEvents(events), mWindow(window) {
+    : mEvents(events), mWindow(window) {
     if (!conn.data_manager() || !conn.seat())
         return;
     mManagerVersion = conn.data_manager_version();

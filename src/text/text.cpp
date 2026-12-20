@@ -14,6 +14,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace aether {
@@ -67,9 +68,9 @@ Font::Metrics& Font::ensure(int px) const {
     m.scale = stbtt_ScaleForPixelHeight(info, static_cast<float>(px));
     int a = 0, d = 0, gap = 0;
     stbtt_GetFontVMetrics(info, &a, &d, &gap);
-    m.ascent = static_cast<int>(a * m.scale + 0.5f);
-    m.descent = static_cast<int>(-d * m.scale + 0.5f);
-    m.line_height = static_cast<int>((a - d + gap) * m.scale + 0.5f);
+    m.ascent = static_cast<int>(std::lround(a * m.scale));
+    m.descent = static_cast<int>(std::lround(-d * m.scale));
+    m.line_height = static_cast<int>(std::lround((a - d + gap) * m.scale));
     if (m.line_height < px)
         m.line_height = px;
     return m;
@@ -102,7 +103,7 @@ const Font::Glyph* Font::glyph(int px, uint32_t cp) const {
         gi = stbtt_FindGlyphIndex(info, kReplacement);
     int adv = 0, lsb = 0;
     stbtt_GetGlyphHMetrics(info, gi, &adv, &lsb);
-    g.advance = static_cast<int>(adv * m.scale + 0.5f);
+    g.advance = static_cast<int>(std::lround(adv * m.scale));
     if (gi != 0 && cp != ' ') {
         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
         stbtt_GetGlyphBitmapBox(info, gi, m.scale, m.scale, &x0, &y0, &x1, &y1);

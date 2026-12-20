@@ -11,9 +11,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -27,6 +26,29 @@ namespace {
 // Qt convention for wheel deltas: positive = away from the user.
 // One line to flip if a touchpad pan direction ever feels wrong.
 constexpr double kScrollSign = -1.0;
+
+int64_t mono_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+bool is_repeatable_key(Key key) {
+    switch (key) {
+    case Key::Left:
+    case Key::Right:
+    case Key::Up:
+    case Key::Down:
+    case Key::Space:
+    case Key::PageUp:
+    case Key::PageDown:
+    case Key::ZoomIn:
+    case Key::ZoomOut:
+        return true;
+    default:
+        return false;
+    }
+}
 
 bool is_ctrl_down(xkb_state* state) {
     return state && xkb_state_mod_name_is_active(state, XKB_MOD_NAME_CTRL,
@@ -140,7 +162,6 @@ void Input::handle_pointer_enter(void* data, wl_pointer* pointer, uint32_t seria
     if (surface != self->mWindow.surface())
         return;
     self->mPointerOver = true;
-    self->mEnterSerial = serial;
     self->mCursors->show(pointer, serial, false, self->mWindow.buffer_scale());
 }
 
@@ -246,9 +267,6 @@ void Input::handle_pinch_update(void* data, zwp_pointer_gesture_pinch_v1*, uint3
     const double fx = self->mPinchStartX + wl_fixed_to_double(dx);
     const double fy = self->mPinchStartY + wl_fixed_to_double(dy);
     const double fs = wl_fixed_to_double(scale);
-    if (getenv("AETHER_PINCH_DEBUG"))
-        fprintf(stderr, "[pinch] update rel=(%.1f, %.1f) focal=(%.1f, %.1f) scale=%.4f\n",
-                wl_fixed_to_double(dx), wl_fixed_to_double(dy), fx, fy, fs);
     self->mEvents.on_pinch_update(fx, fy, fs);
 }
 
@@ -319,18 +337,56 @@ void Input::handle_keymap(void* data, wl_keyboard*, uint32_t format, int32_t fd,
 }
 
 void Input::handle_keyboard_enter(void*, wl_keyboard*, uint32_t, wl_surface*, wl_array*) {}
-void Input::handle_keyboard_leave(void*, wl_keyboard*, uint32_t, wl_surface*) {}
+void Input::handle_keyboard_leave(void* data, wl_keyboard*, uint32_t, wl_surface*) {
+    static_cast<Input*>(data)->stop_repeat();
+}
+
+void Input::stop_repeat() {
+    mRepeatActive = false;
+    mRepeatDeadlineMs = -1;
+}
 
 void Input::handle_key(void* data, wl_keyboard*, uint32_t, uint32_t, uint32_t key,
                        uint32_t state) {
     auto* self = static_cast<Input*>(data);
+    if (state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+        if (self->mRepeatActive && key == self->mRepeatKey)
+            self->stop_repeat();
+        return;
+    }
     if (state != WL_KEYBOARD_KEY_STATE_PRESSED || !self->mXkbState)
         return;
     const xkb_keysym_t sym =
         xkb_state_key_get_one_sym(self->mXkbState, static_cast<xkb_keycode_t>(key + 8));
     const Key mapped = self->translate_key(sym);
-    if (mapped != Key::Unknown)
-        self->mEvents.on_key(mapped, self->current_mods());
+    if (mapped == Key::Unknown)
+        return;
+    self->mEvents.on_key(mapped, self->current_mods());
+    if (self->mRepeatRate > 0 && self->repeatable(mapped)) {
+        self->mRepeatActive = true;
+        self->mRepeatKey = key;
+        self->mRepeatMapped = mapped;
+        self->mRepeatDeadlineMs = mono_ms() + std::max(0, self->mRepeatDelayMs);
+    } else {
+        self->stop_repeat();
+    }
+}
+
+int64_t Input::timer_ms() const {
+    if (!mRepeatActive || mRepeatRate <= 0)
+        return -1;
+    return std::max<int64_t>(0, mRepeatDeadlineMs - mono_ms());
+}
+
+void Input::on_timer() {
+    if (!mRepeatActive || mRepeatRate <= 0)
+        return;
+    const int64_t now = mono_ms();
+    if (now < mRepeatDeadlineMs)
+        return;
+    mEvents.on_key(mRepeatMapped, current_mods());
+    const int64_t period = std::max<int64_t>(1, 1000 / mRepeatRate);
+    mRepeatDeadlineMs = now + period;
 }
 
 void Input::handle_keyboard_modifiers(void* data, wl_keyboard*, uint32_t, uint32_t depressed,
@@ -340,7 +396,15 @@ void Input::handle_keyboard_modifiers(void* data, wl_keyboard*, uint32_t, uint32
         xkb_state_update_mask(self->mXkbState, depressed, latched, locked, 0, 0, group);
 }
 
-void Input::handle_repeat_info(void*, wl_keyboard*, int32_t, int32_t) {}
+void Input::handle_repeat_info(void* data, wl_keyboard*, int32_t rate, int32_t delay) {
+    auto* self = static_cast<Input*>(data);
+    self->mRepeatRate = std::max(0, rate);
+    self->mRepeatDelayMs = std::max(0, delay);
+    if (self->mRepeatRate == 0) {
+        self->mRepeatActive = false;
+        self->mRepeatDeadlineMs = -1;
+    }
+}
 
 unsigned Input::current_mods() const {
     unsigned mods = 0;
@@ -357,7 +421,11 @@ unsigned Input::current_mods() const {
     return mods;
 }
 
-Key Input::translate_key(uint32_t keysym) const {
+bool Input::repeatable(Key key) {
+    return is_repeatable_key(key);
+}
+
+Key Input::translate_key(uint32_t keysym) {
     switch (keysym) {
     case XKB_KEY_m:
     case XKB_KEY_M:
@@ -375,13 +443,17 @@ Key Input::translate_key(uint32_t keysym) const {
     case XKB_KEY_F:
         return Key::F;
     case XKB_KEY_0:
+    case XKB_KEY_KP_0:
         return Key::Zero;
     case XKB_KEY_1:
+    case XKB_KEY_KP_1:
         return Key::One;
     case XKB_KEY_plus:
     case XKB_KEY_equal:
+    case XKB_KEY_KP_Add:
         return Key::ZoomIn;
     case XKB_KEY_minus:
+    case XKB_KEY_KP_Subtract:
         return Key::ZoomOut;
     case XKB_KEY_question:
     case XKB_KEY_slash:
@@ -400,6 +472,19 @@ Key Input::translate_key(uint32_t keysym) const {
         return Key::Backspace;
     case XKB_KEY_Escape:
         return Key::Escape;
+    case XKB_KEY_q:
+    case XKB_KEY_Q:
+        return Key::Q;
+    case XKB_KEY_space:
+        return Key::Space;
+    case XKB_KEY_Page_Up:
+    case XKB_KEY_KP_Prior:
+        return Key::PageUp;
+    case XKB_KEY_Page_Down:
+    case XKB_KEY_KP_Next:
+        return Key::PageDown;
+    case XKB_KEY_F11:
+        return Key::F11;
     default:
         return Key::Unknown;
     }

@@ -2,15 +2,25 @@
 
 #include "platform/connection.hpp"
 #include "platform/shm_pool.hpp"
+#ifdef AETHER_GL
+#include "platform/gl_renderer.hpp"
+#endif
+#include "fractional-scale-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
 #include "xdg-shell-protocol.h"
+
+#include <sys/eventfd.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 
 namespace aether {
 
 Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) {
+    mWakeFd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (!conn.compositor() || !conn.wm_base() || !conn.shm())
         return;
 
@@ -31,6 +41,19 @@ Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) 
     };
     wl_surface_add_listener(mSurface, &surface_listener, this);
 
+    if (conn.fractional_scale_manager() && conn.viewporter()) {
+        mFractionalScale = wp_fractional_scale_manager_v1_get_fractional_scale(
+            conn.fractional_scale_manager(), mSurface);
+        static const wp_fractional_scale_v1_listener fractional_listener = {
+            handle_fractional_scale,
+        };
+        if (mFractionalScale) {
+            wp_fractional_scale_v1_add_listener(mFractionalScale, &fractional_listener, this);
+            mViewport = wp_viewporter_get_viewport(conn.viewporter(), mSurface);
+            mFractional = mViewport != nullptr;
+        }
+    }
+
     mXdgSurface = xdg_wm_base_get_xdg_surface(conn.wm_base(), mSurface);
     static const xdg_surface_listener xdg_listener = {handle_xdg_surface_configure};
     xdg_surface_add_listener(mXdgSurface, &xdg_listener, this);
@@ -43,6 +66,8 @@ Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) 
     xdg_toplevel_add_listener(mToplevel, &toplevel_listener, this);
     xdg_toplevel_set_app_id(mToplevel, "aether");
     xdg_toplevel_set_title(mToplevel, "aether");
+    // Keep the window usable for at least the help overlay.
+    xdg_toplevel_set_min_size(mToplevel, 320, 240);
 
     // Initial commit without a buffer to solicit the first configure event.
     wl_surface_commit(mSurface);
@@ -50,6 +75,17 @@ Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) 
 }
 
 Window::~Window() {
+#ifdef AETHER_GL
+    mGl.reset();
+#endif
+    if (mViewport)
+        wp_viewport_destroy(mViewport);
+    if (mFractionalScale)
+        wp_fractional_scale_v1_destroy(mFractionalScale);
+    if (mFrameCallback)
+        wl_callback_destroy(mFrameCallback);
+    if (mWakeFd >= 0)
+        ::close(mWakeFd);
     if (mPool)
         delete mPool;
     if (mToplevel)
@@ -58,6 +94,14 @@ Window::~Window() {
         xdg_surface_destroy(mXdgSurface);
     if (mSurface)
         wl_surface_destroy(mSurface);
+}
+
+void Window::wake() {
+    if (mWakeFd >= 0) {
+        const uint64_t one = 1;
+        const ssize_t n = ::write(mWakeFd, &one, sizeof(one));
+        (void)n;
+    }
 }
 
 void Window::set_title(const std::string& title) {
@@ -69,6 +113,17 @@ void Window::invalidate() {
     mDirty = true;
 }
 
+void Window::toggle_fullscreen() {
+    if (!mToplevel)
+        return;
+    mFullscreen = !mFullscreen;
+    if (mFullscreen)
+        xdg_toplevel_set_fullscreen(mToplevel, nullptr);
+    else
+        xdg_toplevel_unset_fullscreen(mToplevel);
+    flush();
+}
+
 bool Window::dispatch_pending() {
     return wl_display_dispatch_pending(mConn.display()) >= 0;
 }
@@ -77,11 +132,59 @@ bool Window::flush() {
     return wl_display_flush(mConn.display()) >= 0 || errno == EAGAIN;
 }
 
-bool Window::render(const std::function<void(uint32_t*, int, int)>& compose) {
-    if (!mConfigured || !mPool || mWidth <= 0 || mHeight <= 0)
+int Window::buffer_width() const {
+    const double exact = buffer_scale_exact();
+    return std::max(1, static_cast<int>(std::ceil(mWidth * exact - 1e-6)));
+}
+
+int Window::buffer_height() const {
+    const double exact = buffer_scale_exact();
+    return std::max(1, static_cast<int>(std::ceil(mHeight * exact - 1e-6)));
+}
+
+void Window::configure_surface_scale() {
+    if (mFractional) {
+        wl_surface_set_buffer_scale(mSurface, 1);
+        wp_viewport_set_destination(mViewport, mWidth, mHeight);
+    } else {
+        wl_surface_set_buffer_scale(mSurface, mScale);
+    }
+}
+
+bool Window::render(const Frame& frame) {
+    if (!mConfigured || mWidth <= 0 || mHeight <= 0)
         return false;
-    const int bw = mWidth * mScale;
-    const int bh = mHeight * mScale;
+    const int bw = buffer_width();
+    const int bh = buffer_height();
+    if (frame.buf_w != bw || frame.buf_h != bh)
+        return false;
+
+#ifdef AETHER_GL
+    if (!mGlTried) {
+        mGlTried = true;
+        mGl = std::make_unique<GlRenderer>(mConn.display(), mSurface, bw, bh);
+        if (!mGl->ok()) {
+            std::fprintf(stderr, "aether: EGL/GLES2 unavailable (%s); using wl_shm\n",
+                         mGl->error().c_str());
+            mGl.reset();
+        }
+    }
+    if (mGl) {
+        configure_surface_scale();
+        if (mGl->render(frame))
+            return true;
+        std::fprintf(stderr, "aether: GLES2 render failed (%s); falling back to wl_shm\n",
+                     mGl->error().c_str());
+        mGl.reset();
+    }
+#endif
+
+    if (!mPool)
+        return false;
+    // Pace commits to the compositor's frame callbacks (one frame in flight)
+    // so animation/input redraws never outrun the display refresh.
+    if (!mFrameReady)
+        return false;
 
     ShmPool::Slot* slot = mPool->acquire(bw, bh, [this]() -> bool {
         // Block until the compositor releases a buffer (or we die).
@@ -94,17 +197,31 @@ bool Window::render(const std::function<void(uint32_t*, int, int)>& compose) {
     if (!slot)
         return false;
 
-    compose(slot->data, slot->w, slot->h);
+    render_frame(frame, slot->data);
 
-    wl_surface_set_buffer_scale(mSurface, mScale);
+    configure_surface_scale();
     wl_surface_attach(mSurface, slot->buffer, 0, 0);
     if (mConn.compositor_version() >= 4)
         wl_surface_damage_buffer(mSurface, 0, 0, slot->w, slot->h);
     else
         wl_surface_damage(mSurface, 0, 0, mWidth, mHeight);
+    static const wl_callback_listener frame_listener = {handle_frame_done};
+    mFrameCallback = wl_surface_frame(mSurface);
+    if (mFrameCallback) {
+        mFrameReady = false;
+        wl_callback_add_listener(mFrameCallback, &frame_listener, this);
+    }
     wl_surface_commit(mSurface);
     flush();
     return true;
+}
+
+void Window::handle_frame_done(void* data, wl_callback* callback, uint32_t) {
+    auto* self = static_cast<Window*>(data);
+    wl_callback_destroy(callback);
+    if (self->mFrameCallback == callback)
+        self->mFrameCallback = nullptr;
+    self->mFrameReady = true;
 }
 
 void Window::handle_wm_ping(void* data, xdg_wm_base* wm_base, uint32_t serial) {
@@ -176,11 +293,25 @@ void Window::handle_surface_preferred_scale(void* data, wl_surface*, int32_t sca
     scale = std::max(1, scale);
     if (scale != self->mScale) {
         self->mScale = scale;
+        self->mFracScale = static_cast<uint32_t>(scale) * 120;
         self->mDirty = true;
+        if (self->mConfigured && self->mEvents)
+            self->mEvents->on_configure(self->mWidth, self->mHeight);
     }
 }
 
 void Window::handle_surface_preferred_transform(void*, wl_surface*, uint32_t) {}
+
+void Window::handle_fractional_scale(void* data, wp_fractional_scale_v1*,
+                                     uint32_t scale_120ths) {
+    auto* self = static_cast<Window*>(data);
+    if (!self->mFractional || scale_120ths == 0 || scale_120ths == self->mFracScale)
+        return;
+    self->mFracScale = scale_120ths;
+    self->mDirty = true;
+    if (self->mConfigured && self->mEvents)
+        self->mEvents->on_configure(self->mWidth, self->mHeight);
+}
 
 void Window::recompute_scale() {
     int scale = 1;
@@ -188,7 +319,11 @@ void Window::recompute_scale() {
         scale = std::max(scale, mConn.output_scale(out));
     if (scale != mScale) {
         mScale = scale;
+        if (mFractional)
+            mFracScale = static_cast<uint32_t>(scale) * 120;
         mDirty = true;
+        if (mConfigured && mEvents)
+            mEvents->on_configure(mWidth, mHeight);
     }
 }
 

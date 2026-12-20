@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test (ASan + UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure, build and test
+        run: |
+          nix develop --command bash -c '
+            set -euo pipefail
+            cmake -B build -DAETHER_WEBP_SYSTEM=ON -DAETHER_GL=ON -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+              -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+            cmake --build build -j"$(nproc)"
+            ASAN_OPTIONS=detect_leaks=1 \
+            UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+              ctest --test-dir build --output-on-failure
+          '
+
+  baseline:
+    name: Build and test (baseline, no optional codecs)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure, build and test
+        run: |
+          nix develop --command bash -c '
+            set -euo pipefail
+            cmake -B build-baseline -DCMAKE_BUILD_TYPE=Debug \
+              -DAETHER_GL=OFF -DAETHER_WEBP=OFF -DAETHER_PNG=OFF \
+              -DAETHER_JPEG=OFF -DAETHER_TIFF=OFF -DAETHER_HEIF=OFF \
+              -DAETHER_JXL=OFF -DAETHER_RSVG=OFF -DAETHER_COLOR=OFF \
+              -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+              -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+            cmake --build build-baseline -j"$(nproc)"
+            ASAN_OPTIONS=detect_leaks=1 \
+            UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+              ctest --test-dir build-baseline --output-on-failure
+          '
+
+  analysis:
+    name: Static analysis (clang-tidy) and valgrind
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: clang-tidy
+        run: |
+          nix develop --command bash -c '
+            set -euo pipefail
+            cmake -B build-tidy -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DAETHER_GL=OFF
+            : > tidy.log
+            for f in $(find "$PWD/src" -name "*.cpp" | sort); do
+              clang-tidy -p build-tidy "$f" >> tidy.log 2>&1 || true
+            done
+            # clang-tidy reports analyzer path diagnostics inside vendored stb
+            # headers without honoring header filters; only our code must be
+            # warning-free.
+            if grep "warning:" tidy.log | grep -v "/third_party/"; then
+              echo "clang-tidy reported issues outside third_party" >&2
+              exit 1
+            fi
+            echo "clang-tidy clean (third_party excluded)"
+          '
+
+      - name: valgrind
+        run: |
+          nix develop --command bash -c '
+            set -euo pipefail
+            cmake -B build-mem -DCMAKE_BUILD_TYPE=Debug -DAETHER_GL=OFF
+            cmake --build build-mem -j"$(nproc)"
+            for t in aether_tests aether_app_tests; do
+              valgrind --error-exitcode=1 --leak-check=full \
+                --errors-for-leak-kinds=definite --track-origins=yes \
+                "./build-mem/$t"
+            done
+          '

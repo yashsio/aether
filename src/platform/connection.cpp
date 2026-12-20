@@ -1,6 +1,8 @@
 #include "platform/connection.hpp"
 
+#include "fractional-scale-v1-client-protocol.h"
 #include "pointer-gestures-unstable-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
 #include "xdg-shell-protocol.h"
 
 #include <algorithm>
@@ -18,6 +20,10 @@ constexpr uint32_t kMaxPointerGestures = 3; // hold gesture (v3); pinch is v1
 } // namespace
 
 Connection::~Connection() {
+    if (mFractionalScaleManager)
+        wp_fractional_scale_manager_v1_destroy(mFractionalScaleManager);
+    if (mViewporter)
+        wp_viewporter_destroy(mViewporter);
     if (mPointerGestures)
         zwp_pointer_gestures_v1_destroy(mPointerGestures);
     if (mSeat)
@@ -92,6 +98,12 @@ void Connection::handle_global(void* data, wl_registry* registry, uint32_t name,
         const uint32_t ver = std::min(version, kMaxPointerGestures);
         self->mPointerGestures = static_cast<zwp_pointer_gestures_v1*>(wl_registry_bind(
             registry, name, &zwp_pointer_gestures_v1_interface, ver));
+    } else if (std::strcmp(interface, wp_fractional_scale_manager_v1_interface.name) == 0) {
+        self->mFractionalScaleManager = static_cast<wp_fractional_scale_manager_v1*>(
+            wl_registry_bind(registry, name, &wp_fractional_scale_manager_v1_interface, 1));
+    } else if (std::strcmp(interface, wp_viewporter_interface.name) == 0) {
+        self->mViewporter = static_cast<wp_viewporter*>(
+            wl_registry_bind(registry, name, &wp_viewporter_interface, 1));
     } else if (std::strcmp(interface, wl_output_interface.name) == 0) {
         const uint32_t ver = std::min(version, kMaxOutput);
         auto* output =
@@ -120,8 +132,6 @@ void Connection::handle_output_scale(void* data, wl_output* output, int32_t fact
     auto it = self->mOutputs.find(output);
     if (it != self->mOutputs.end())
         it->second.scale = std::max(1, factor);
-    if (self->on_output_event)
-        self->on_output_event();
 }
 
 void Connection::handle_output_name(void*, wl_output*, const char*) {}

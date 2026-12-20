@@ -1,12 +1,13 @@
 #pragma once
 
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <string>
 
 #include <wayland-client.h>
 
+struct wp_fractional_scale_manager_v1;
+struct wp_viewporter;
 struct xdg_wm_base;
 struct zwp_pointer_gestures_v1;
 
@@ -32,6 +33,10 @@ public:
     wl_data_device_manager* data_manager() const { return mDataManager; }
     xdg_wm_base* wm_base() const { return mWmBase; }
     zwp_pointer_gestures_v1* pointer_gestures() const { return mPointerGestures; }
+    wp_fractional_scale_manager_v1* fractional_scale_manager() const {
+        return mFractionalScaleManager;
+    }
+    wp_viewporter* viewporter() const { return mViewporter; }
 
     uint32_t compositor_version() const { return mCompositorVersion; }
     uint32_t seat_version() const { return mSeatVersion; }
@@ -39,9 +44,6 @@ public:
 
     // Scale of a bound output (default 1).
     int output_scale(wl_output* output) const;
-
-    // Called whenever any output's properties change (scale etc.).
-    std::function<void()> on_output_event;
 
 private:
     static void handle_global(void* data, wl_registry* registry, uint32_t name,
@@ -65,6 +67,8 @@ private:
     wl_data_device_manager* mDataManager = nullptr;
     xdg_wm_base* mWmBase = nullptr;
     zwp_pointer_gestures_v1* mPointerGestures = nullptr;
+    wp_fractional_scale_manager_v1* mFractionalScaleManager = nullptr;
+    wp_viewporter* mViewporter = nullptr;
     uint32_t mCompositorVersion = 0;
     uint32_t mSeatVersion = 0;
     uint32_t mDataManagerVersion = 0;

@@ -2,3 +2,6 @@ build*/
 dist/
 result*
 .direnv/
+
+# Local packaging helpers (NixOS/Arch), not tracked.
+packaging/

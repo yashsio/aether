@@ -5,12 +5,15 @@
 #include "platform/window.hpp"
 
 #include <poll.h>
+#include <unistd.h>
 
 #include <cerrno>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 using namespace aether;
 
@@ -43,10 +46,54 @@ double elapsed_ms(std::chrono::steady_clock::time_point t0) {
 
 } // namespace
 
+#ifndef AETHER_VERSION
+#define AETHER_VERSION "0.2.0"
+#endif
+
+namespace {
+
+void print_usage(FILE* out) {
+    std::fprintf(out,
+                 "usage: aether [options] <image> [image...]\n"
+                 "\n"
+                 "Minimal Wayland image viewer. Opens <image> inside its folder;\n"
+                 "with several images they form the navigation list. Files can\n"
+                 "also be dropped onto the running window.\n"
+                 "\n"
+                 "options:\n"
+                 "  -h, --help     show this help and exit\n"
+                 "  -V, --version  print version and exit\n"
+                 "  --             stop option parsing\n");
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::fprintf(stderr, "usage: aether <image>\n");
-        std::fprintf(stderr, "(files can also be dropped onto the window after launch)\n");
+    std::vector<std::string> paths;
+    bool options = true;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (options && arg == "--") {
+            options = false;
+            continue;
+        }
+        if (options && (arg == "-h" || arg == "--help")) {
+            print_usage(stdout);
+            return 0;
+        }
+        if (options && (arg == "-V" || arg == "--version")) {
+            std::printf("aether %s\n", AETHER_VERSION);
+            return 0;
+        }
+        if (options && arg.size() > 1 && arg[0] == '-') {
+            std::fprintf(stderr, "aether: unknown option '%s'\n", arg.c_str());
+            print_usage(stderr);
+            return 2;
+        }
+        paths.push_back(arg);
+    }
+    if (paths.empty()) {
+        print_usage(stderr);
         return 1;
     }
 
@@ -70,7 +117,7 @@ int main(int argc, char** argv) {
     Input input(conn, app, window);
     Dnd dnd(conn, app, window);
 
-    app.load_file(argv[1]);
+    app.load_files(paths);
 
     Bench bench;
     wl_display* display = conn.display();
@@ -88,8 +135,8 @@ int main(int argc, char** argv) {
 
         if (window.dirty()) {
             const auto t0 = std::chrono::steady_clock::now();
-            const bool ok = window.render(
-                [&](uint32_t* px, int w, int h) { app.compose(px, w, h); });
+            const Frame frame = app.frame(window.buffer_width(), window.buffer_height());
+            const bool ok = window.render(frame);
             if (ok) {
                 window.clear_dirty();
                 bench.add(elapsed_ms(t0));
@@ -100,7 +147,11 @@ int main(int argc, char** argv) {
         }
 
         // Nothing to draw: sleep until the next event or timer deadline.
-        const int timeout = static_cast<int>(app.timer_ms());
+        int64_t wait_ms = app.timer_ms();
+        const int64_t input_ms = input.timer_ms();
+        if (input_ms >= 0 && (wait_ms < 0 || input_ms < wait_ms))
+            wait_ms = input_ms;
+        const int timeout = wait_ms < 0 ? -1 : static_cast<int>(std::min<int64_t>(wait_ms, 60000));
 
         while (wl_display_prepare_read(display) != 0) {
             if (wl_display_dispatch_pending(display) < 0) {
@@ -116,8 +167,9 @@ int main(int argc, char** argv) {
             break;
         }
 
-        pollfd pfd{fd, POLLIN, 0};
-        const int r = poll(&pfd, 1, timeout);
+        pollfd pfds[2] = {{fd, POLLIN, 0}, {window.wake_fd(), POLLIN, 0}};
+        const nfds_t nfds = pfds[1].fd >= 0 ? 2 : 1;
+        const int r = poll(pfds, nfds, timeout);
         if (r < 0 && errno != EINTR) {
             wl_display_cancel_read(display);
             break;
@@ -125,17 +177,28 @@ int main(int argc, char** argv) {
         if (r == 0) {
             wl_display_cancel_read(display);
             app.on_timer();
+            input.on_timer();
             continue;
         }
-        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+        if (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
             wl_display_cancel_read(display);
             break;
         }
-        if (wl_display_read_events(display) < 0)
-            break;
+        if (nfds > 1 && (pfds[1].revents & POLLIN)) {
+            uint64_t drain;
+            while (::read(pfds[1].fd, &drain, sizeof(drain)) > 0) {
+            }
+        }
+        if (pfds[0].revents & POLLIN) {
+            if (wl_display_read_events(display) < 0)
+                break;
+        } else {
+            // No display event arrived; cancel the prepared read.
+            wl_display_cancel_read(display);
+        }
         if (wl_display_dispatch_pending(display) < 0)
             break;
-
+        app.on_wakeup();
         if (!window.running())
             running = false;
     }
