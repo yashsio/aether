@@ -397,16 +397,23 @@ bool GlRenderer::upload_tile(Tile* tile, const uint8_t* data, int w, int h) {
         return false;
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tile->id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     while (glGetError() != GL_NO_ERROR) {
     }
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    if (tile->tex_w == w && tile->tex_h == h) {
+        // Same storage (e.g. the next animation frame): replace the texels
+        // instead of letting the driver reallocate the texture.
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    } else {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    }
     if (glGetError() != GL_NO_ERROR) {
         glDeleteTextures(1, &tile->id);
         tile->id = 0;
+        tile->tex_w = tile->tex_h = 0;
         return false;
     }
     tile->tex_w = w;
@@ -417,15 +424,28 @@ bool GlRenderer::upload_tile(Tile* tile, const uint8_t* data, int w, int h) {
 bool GlRenderer::upload_texture(Texture* tex, const uint8_t* data, int w, int h) {
     if (!tex)
         return false;
-    delete_texture(*tex);
-    if (!data || w <= 0 || h <= 0)
+    if (!data || w <= 0 || h <= 0) {
+        delete_texture(*tex);
         return false;
+    }
 
+    // Reuse the existing texture storage when the size - and therefore the
+    // tile layout - is unchanged. Animation frames only change the texels.
+    const bool reuse = tex->w == w && tex->h == h && !tex->tiles.empty();
+    if (!reuse)
+        delete_texture(*tex);
     tex->w = w;
     tex->h = h;
 
     // Fast path: a single ordinary texture when the level fits the driver.
     if (w <= mMaxTex && h <= mMaxTex) {
+        if (reuse) {
+            if (!upload_tile(&tex->tiles.front(), data, w, h)) {
+                delete_texture(*tex);
+                return false;
+            }
+            return true;
+        }
         Tile t;
         t.id = 0;
         t.x = 0;
@@ -451,6 +471,7 @@ bool GlRenderer::upload_texture(Texture* tex, const uint8_t* data, int w, int h)
     const int inner_cap = std::max(1, std::min(mMaxTex - 2, kTileChunk));
     try {
         std::vector<uint8_t> buf;
+        size_t ti = 0;
         for (int ty = 0; ty < h; ty += inner_cap) {
             const int th = std::min(inner_cap, h - ty);
             for (int tx = 0; tx < w; tx += inner_cap) {
@@ -474,20 +495,32 @@ bool GlRenderer::upload_texture(Texture* tex, const uint8_t* data, int w, int h)
                                 src + static_cast<size_t>(sx_right) * 4, 4);
                 }
                 Tile t;
-                t.id = 0;
-                t.x = tx;
-                t.y = ty;
-                t.w = tw;
-                t.h = th;
-                t.u0 = 1.0f / static_cast<float>(tex_w);
-                t.v0 = 1.0f / static_cast<float>(tex_h);
-                t.u1 = static_cast<float>(tw + 1) / static_cast<float>(tex_w);
-                t.v1 = static_cast<float>(th + 1) / static_cast<float>(tex_h);
+                if (reuse) {
+                    if (ti >= tex->tiles.size()) {
+                        delete_texture(*tex);
+                        return false;
+                    }
+                    t = tex->tiles[ti];
+                } else {
+                    t.id = 0;
+                    t.x = tx;
+                    t.y = ty;
+                    t.w = tw;
+                    t.h = th;
+                    t.u0 = 1.0f / static_cast<float>(tex_w);
+                    t.v0 = 1.0f / static_cast<float>(tex_h);
+                    t.u1 = static_cast<float>(tw + 1) / static_cast<float>(tex_w);
+                    t.v1 = static_cast<float>(th + 1) / static_cast<float>(tex_h);
+                }
                 if (!upload_tile(&t, buf.data(), tex_w, tex_h)) {
                     delete_texture(*tex);
                     return false;
                 }
-                tex->tiles.push_back(t);
+                if (reuse)
+                    tex->tiles[ti] = t;
+                else
+                    tex->tiles.push_back(t);
+                ++ti;
             }
         }
     } catch (const std::bad_alloc&) {
@@ -527,7 +560,14 @@ bool GlRenderer::sync_image_textures(const Frame& f) {
     // dark fringes on transparent edges. Sharing the CPU chain keeps the GPU
     // and CPU renderers pixel-compatible and supports arbitrary image sizes.
     const size_t mip_count = f.mips ? f.mips->size() : 0;
-    mLevels.resize(mip_count + 1);
+    const size_t level_count = mip_count + 1;
+    // Keep textures from the previous image where possible; upload_texture
+    // replaces storage only when the dimensions change.
+    while (mLevels.size() > level_count) {
+        delete_texture(mLevels.back());
+        mLevels.pop_back();
+    }
+    mLevels.resize(level_count);
     if (!upload_texture(&mLevels[0], f.base->px.data(), f.base->w, f.base->h)) {
         delete_image_textures();
         mError = "image texture upload failed";

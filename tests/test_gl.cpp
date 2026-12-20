@@ -167,6 +167,19 @@ void run(int max_tex) {
         CHECK(compare_case(gl, img, mips, c));
         CHECK(compare_case(gl, img, mips, c));
     }
+    // Same dimensions, different pixels: texture storage is reused through
+    // glTexSubImage2D, and switching back must also work.
+    {
+        Image img2 = img;
+        for (int y = 0; y < img2.h; ++y)
+            for (int x = 0; x < img2.w; ++x)
+                put(img2, x, y, static_cast<uint8_t>(255 - x * 9 - y * 3),
+                    static_cast<uint8_t>(x * 17 + y * 5),
+                    static_cast<uint8_t>(x * 2 + y * 23), 255);
+        const std::vector<Image> mips2 = build_mip_levels(img2);
+        CHECK(compare_case(gl, img2, mips2, Case{2, 2.0, 6.0, 8.0, 4, "reuse-same-size"}));
+        CHECK(compare_case(gl, img, mips, Case{0, 2.0, 6.0, 8.0, 4, "reuse-back"}));
+    }
 }
 
 } // namespace
