@@ -22,11 +22,13 @@ Bounds image_bounds(const Frame& f) {
     Bounds b;
     if (!f.base || f.base->empty())
         return b;
+    int dw = 0, dh = 0;
+    display_dimensions(f.base->w, f.base->h, f.rotation, &dw, &dh);
     const double s = f.buf_scale;
     b.tx = f.offx * s;
     b.ty = f.offy * s;
-    b.tw = f.base->w * f.scale * s;
-    b.th = f.base->h * f.scale * s;
+    b.tw = dw * f.scale * s;
+    b.th = dh * f.scale * s;
     if (!(b.tw > 0.0) || !(b.th > 0.0))
         return b;
     b.x0 = std::max(0, static_cast<int>(b.tx));
@@ -34,6 +36,75 @@ Bounds image_bounds(const Frame& f) {
     b.y0 = std::max(0, static_cast<int>(b.ty));
     b.y1 = std::min(f.buf_h, static_cast<int>(std::ceil(b.ty + b.th)));
     return b;
+}
+
+// Bilinear sampling for rotated views. The unrotated fast path below works
+// in source scanline order; rotation would turn its row cache sideways, so
+// this path maps each destination pixel back into source space instead.
+void draw_image_rotated(const Frame& f, const Image& lvl, const Bounds& b,
+                        uint32_t* px, bool premultiplied) {
+    const int rot = normalized_rotation(f.rotation);
+    const int lw = lvl.w, lh = lvl.h;
+    int dw = 0, dh = 0;
+    display_dimensions(lw, lh, rot, &dw, &dh);
+    const double du = static_cast<double>(dw) / b.tw;
+    const double dv = static_cast<double>(dh) / b.th;
+    const uint32_t kBlack = 0xFF000000u;
+    for (int y = b.y0; y < b.y1; ++y) {
+        const double yd = (y + 0.5 - b.ty) * dv - 0.5;
+        uint32_t* o = px + static_cast<size_t>(y) * f.buf_w;
+        for (int x = b.x0; x < b.x1; ++x) {
+            const double xd = (x + 0.5 - b.tx) * du - 0.5;
+            double sx = xd, sy = yd;
+            switch (rot) {
+            case 1: // 90 CW
+                sx = yd;
+                sy = (lh - 1.0) - xd;
+                break;
+            case 2: // 180
+                sx = (lw - 1.0) - xd;
+                sy = (lh - 1.0) - yd;
+                break;
+            case 3: // 270 CW
+                sx = (lw - 1.0) - yd;
+                sy = xd;
+                break;
+            default:
+                break;
+            }
+            sx = std::clamp(sx, 0.0, static_cast<double>(lw - 1));
+            sy = std::clamp(sy, 0.0, static_cast<double>(lh - 1));
+            int x0 = std::min(static_cast<int>(sx), lw - 1);
+            int y0 = std::min(static_cast<int>(sy), lh - 1);
+            const int x1 = std::min(x0 + 1, lw - 1);
+            const int y1 = std::min(y0 + 1, lh - 1);
+            uint32_t fx = static_cast<uint32_t>((sx - x0) * 128.0 + 0.5);
+            uint32_t fy = static_cast<uint32_t>((sy - y0) * 128.0 + 0.5);
+            if (fx > 128)
+                fx = 128;
+            if (fy > 128)
+                fy = 128;
+            const uint32_t fx0 = 128 - fx;
+            const uint32_t fy0 = 128 - fy;
+            const uint8_t* row0 = lvl.row(y0);
+            const uint8_t* row1 = lvl.row(y1);
+            const auto channel = [&](int c) -> uint32_t {
+                const uint32_t h0 =
+                    (row0[x0 * 4 + c] * fx0 + row0[x1 * 4 + c] * fx + 64) >> 7;
+                const uint32_t h1 =
+                    (row1[x0 * 4 + c] * fx0 + row1[x1 * 4 + c] * fx + 64) >> 7;
+                return (h0 * fy0 + h1 * fy + 64) >> 7;
+            };
+            uint32_t r = channel(0), g = channel(1), bl = channel(2);
+            const uint32_t a = channel(3);
+            if (!premultiplied) {
+                r = (r * a + 127) / 255;
+                g = (g * a + 127) / 255;
+                bl = (bl * a + 127) / 255;
+            }
+            o[x] = kBlack | (r << 16) | (g << 8) | bl;
+        }
+    }
 }
 
 // Select the source level for the current magnification. Level 0 is the full
@@ -53,6 +124,10 @@ void draw_image(const Frame& f, uint32_t* px, const Bounds& b) {
     idx = std::clamp(idx, 0, max_level);
     const bool premultiplied = idx > 0;
     const Image& lvl = premultiplied ? (*f.mips)[idx - 1] : *f.base;
+    if (normalized_rotation(f.rotation) != 0) {
+        draw_image_rotated(f, lvl, b, px, premultiplied);
+        return;
+    }
 
     const double du = lvl.w / b.tw; // source pixels per destination pixel
     const double dv = lvl.h / b.th;

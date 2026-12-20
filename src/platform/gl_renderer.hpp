@@ -61,9 +61,10 @@ private:
     bool upload_texture(Texture* tex, const uint8_t* data, int w, int h);
     bool sync_overlay(const Frame& f);
     void draw_tiles(const Texture& tex, double origin_x, double origin_y, double step_x,
-                    double step_y, int view_w, int view_h);
-    void draw_quad(float xl, float yt, float xr, float yb, float u0, float v0,
-                   float u1, float v1);
+                    double step_y, int view_w, int view_h, int rotation);
+    void draw_quad(float xl, float yt, float xr, float yb, float u_tl, float v_tl,
+                   float u_bl, float v_bl, float u_tr, float v_tr, float u_br,
+                   float v_br);
 
     wl_display* mWlDisplay = nullptr;
     wl_surface* mWlSurface = nullptr;

@@ -88,7 +88,6 @@ private:
     std::string current_path() const;
     std::string base_title() const;
     const Image& source_image() const;
-    const Image& display_image() const;
     bool has_animation() const;
     void maybe_reraster_svg();
 
@@ -110,10 +109,9 @@ private:
     Host& mHost;
 
     std::shared_ptr<const LoadedImage> mLoaded;
-    // Premultiplied downsampled levels of the displayed image (below full
-    // res). The full-res image is either the loaded still/frame or mRotated.
+    // Premultiplied downsampled levels of the source image (below full res).
+    // Rotation is applied by the renderers, not baked into these mips.
     std::vector<Image> mMips;
-    Image mRotated; // rotated copy while mRotation != 0
     Image mSvgSharp; // higher-resolution SVG raster for the current zoom
     double mSvgRasterScale = 1.0;
     bool mSvgRerastering = false;

@@ -316,6 +316,35 @@ void test_streaming_animation_in_app() {
     std::remove(path.c_str());
 }
 
+void test_rotation_keys() {
+    FakeHost host;
+    App app(host);
+    Image img = Image::create(2, 1);
+    put(img, 0, 0, 255, 0, 0, 255);
+    put(img, 1, 0, 0, 0, 255, 255);
+    const std::string path = make_png("aether_app_rotate.png", img);
+    CHECK(app.load_file(path));
+    CHECK(wait_idle(app, host));
+
+    auto px_at = [&](int x, int y) {
+        std::vector<uint32_t> px(static_cast<size_t>(host.width()) * host.height(), 0);
+        app.compose(px.data(), host.width(), host.height());
+        return px[static_cast<size_t>(y) * host.width() + x];
+    };
+    // Ctrl+R rotates clockwise: red is now on top, blue on the bottom.
+    app.on_key(Key::R, MOD_CTRL);
+    CHECK(std::abs(app.scale() - 300.0) < 1e-6);
+    CHECK(px_at(400, 10) == 0xFFFF0000u);
+    CHECK(px_at(400, 590) == 0xFF0000FFu);
+
+    // Ctrl+L rotates back: original horizontal layout returns.
+    app.on_key(Key::L, MOD_CTRL);
+    CHECK(std::abs(app.scale() - 400.0) < 1e-6);
+    CHECK(px_at(10, 300) == 0xFFFF0000u);
+    CHECK(px_at(790, 300) == 0xFF0000FFu);
+    std::remove(path.c_str());
+}
+
 void test_cached_reload_and_prefix() {
     FakeHost host;
     App app(host);
@@ -357,6 +386,7 @@ int main() {
     test_double_click_proximity_and_zoom();
     test_svg_reraster_in_app();
     test_streaming_animation_in_app();
+    test_rotation_keys();
     test_cached_reload_and_prefix();
 
     std::filesystem::current_path(old_cwd, ec);

@@ -1090,6 +1090,105 @@ void test_optional_codecs() {
 #endif
 }
 
+void test_render_rotation() {
+    using namespace aether;
+    Image src = Image::create(3, 2);
+    for (int y = 0; y < 2; ++y)
+        for (int x = 0; x < 3; ++x)
+            put(src, x, y, static_cast<uint8_t>(20 + x * 70), static_cast<uint8_t>(30 + y * 90),
+                static_cast<uint8_t>(40 + x * 11 + y * 7),
+                static_cast<uint8_t>((x == 1 && y == 1) ? 128 : 255));
+    for (int rot = 1; rot < 4; ++rot) {
+        int dw = 0, dh = 0;
+        display_dimensions(src.w, src.h, rot, &dw, &dh);
+        Frame f;
+        f.base = &src;
+        f.mips = nullptr;
+        f.font = nullptr;
+        f.rotation = rot;
+        f.buf_scale = 1.0;
+        f.buf_w = dw;
+        f.buf_h = dh;
+        f.log_w = dw;
+        f.log_h = dh;
+        f.scale = 1.0;
+        f.offx = 0.0;
+        f.offy = 0.0;
+        std::vector<uint32_t> out(static_cast<size_t>(dw) * dh, 0);
+        render_frame(f, out.data());
+
+        const Image expected = rotate_quarters(src, rot);
+        CHECK(expected.w == dw && expected.h == dh);
+        bool ok = true;
+        for (int y = 0; y < dh && ok; ++y) {
+            for (int x = 0; x < dw; ++x) {
+                uint8_t p[4];
+                get(expected, x, y, p);
+                const uint32_t r = (p[0] * p[3] + 127) / 255;
+                const uint32_t g = (p[1] * p[3] + 127) / 255;
+                const uint32_t b = (p[2] * p[3] + 127) / 255;
+                const uint32_t want = 0xFF000000u | (r << 16) | (g << 8) | b;
+                if (out[static_cast<size_t>(y) * dw + x] != want) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        CHECK(ok);
+    }
+
+    // Scaled, offset presentation of a rotated frame must match rendering the
+    // pre-rotated image without a presentation transform (up to rounding).
+    const double scale = 1.5;
+    const int W = 40, H = 40;
+    const int offx = -2, offy = -3;
+    for (int rot = 1; rot < 4; ++rot) {
+        int dw = 0, dh = 0;
+        display_dimensions(src.w, src.h, rot, &dw, &dh);
+        Frame f;
+        f.base = &src;
+        f.font = nullptr;
+        f.rotation = rot;
+        f.buf_scale = 1.0;
+        f.buf_w = W;
+        f.buf_h = H;
+        f.log_w = W;
+        f.log_h = H;
+        f.scale = scale;
+        f.offx = offx;
+        f.offy = offy;
+        std::vector<uint32_t> got(static_cast<size_t>(W) * H, 0);
+        render_frame(f, got.data());
+
+        const Image pre = rotate_quarters(src, rot);
+        Frame ref = f;
+        ref.base = &pre;
+        ref.rotation = 0;
+        std::vector<uint32_t> want(static_cast<size_t>(W) * H, 0);
+        render_frame(ref, want.data());
+
+        bool close = true;
+        for (int y = 0; y < H && close; ++y) {
+            for (int x = 0; x < W; ++x) {
+                const uint32_t a = got[static_cast<size_t>(y) * W + x];
+                const uint32_t b = want[static_cast<size_t>(y) * W + x];
+                CHECK((a >> 24) == 0xFFu);
+                for (int shift = 0; shift <= 16; shift += 8) {
+                    const int ca = static_cast<int>((a >> shift) & 0xFF);
+                    const int cb = static_cast<int>((b >> shift) & 0xFF);
+                    if (std::abs(ca - cb) > 2) {
+                        close = false;
+                        break;
+                    }
+                }
+                if (!close)
+                    break;
+            }
+        }
+        CHECK(close);
+    }
+}
+
 // The window surface is ARGB8888 with no compositor blur; every pixel we
 // emit must be fully opaque (alpha byte 0xFF) or the window shows through.
 void test_render_is_opaque() {
@@ -1192,6 +1291,7 @@ int main() {
     test_exif_orientation();
     test_trash();
     test_decode_limits();
+    test_render_rotation();
     test_render_is_opaque();
     if (g_failures) {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);

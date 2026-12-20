@@ -16,8 +16,14 @@ struct Frame {
     // Full-resolution display image (straight 8-bit RGBA), may be null.
     const Image* base = nullptr;
     // Downsampled premultiplied-alpha mip levels below `base`, may be null.
+    // Mips are stored in the unrotated base orientation.
     const std::vector<Image>* mips = nullptr;
     const Font* font = nullptr;
+
+    // Clockwise quarter turns applied at presentation time (0..3). Keeping
+    // rotation here lets the CPU and GPU renderers transform on the fly
+    // instead of materializing a rotated copy of the image and its mips.
+    int rotation = 0;
 
     int log_w = 0, log_h = 0;
     double buf_scale = 1.0;
@@ -30,6 +36,24 @@ struct Frame {
     std::string help;   // empty = hidden
     std::string status; // empty = hidden
 };
+
+// Normalize clockwise quarter turns into 0..3 and compute the displayed
+// dimensions after rotation.
+inline int normalized_rotation(int quarter_turns) {
+    int r = quarter_turns % 4;
+    return r < 0 ? r + 4 : r;
+}
+
+inline void display_dimensions(int w, int h, int quarter_turns, int* out_w,
+                               int* out_h) {
+    if (normalized_rotation(quarter_turns) & 1) {
+        *out_w = h;
+        *out_h = w;
+    } else {
+        *out_w = w;
+        *out_h = h;
+    }
+}
 
 // Compose into `px` (XRGB8888, buf_w * buf_h, tightly packed, top-left origin).
 void render_frame(const Frame& f, uint32_t* px);

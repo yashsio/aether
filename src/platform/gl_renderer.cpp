@@ -459,12 +459,13 @@ bool GlRenderer::sync_image_textures(const Frame& f) {
     return true;
 }
 
-void GlRenderer::draw_quad(float xl, float yt, float xr, float yb, float u0, float v0,
-                           float u1, float v1) {
-    // Quad spans [xl,xr] x [yb,yt] in NDC (yt top); the static vertex order
-    // is top-left, bottom-left, top-right, bottom-right with matching UVs.
+void GlRenderer::draw_quad(float xl, float yt, float xr, float yb, float u_tl,
+                           float v_tl, float u_bl, float v_bl, float u_tr, float v_tr,
+                           float u_br, float v_br) {
+    // Quad spans [xl,xr] x [yb,yt] in NDC (yt top); vertex order is
+    // top-left, bottom-left, top-right, bottom-right with matching UVs.
     const GLfloat pos[8] = {xl, yt, xl, yb, xr, yt, xr, yb};
-    const GLfloat uv[8] = {u0, v0, u0, v1, u1, v0, u1, v1};
+    const GLfloat uv[8] = {u_tl, v_tl, u_bl, v_bl, u_tr, v_tr, u_br, v_br};
     glBindBuffer(GL_ARRAY_BUFFER, mPosBuf);
     glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(pos), pos);
     glBindBuffer(GL_ARRAY_BUFFER, mUvBuf);
@@ -484,16 +485,62 @@ void GlRenderer::draw_quad(float xl, float yt, float xr, float yb, float u0, flo
 }
 
 void GlRenderer::draw_tiles(const Texture& tex, double origin_x, double origin_y,
-                            double step_x, double step_y, int view_w, int view_h) {
-    if (tex.tiles.empty() || view_w <= 0 || view_h <= 0)
+                            double step_x, double step_y, int view_w, int view_h,
+                            int rotation) {
+    if (tex.tiles.empty() || tex.w <= 0 || tex.h <= 0 || view_w <= 0 || view_h <= 0)
         return;
+    const int rot = normalized_rotation(rotation);
     const double inv_w = 2.0 / static_cast<double>(view_w);
     const double inv_h = 2.0 / static_cast<double>(view_h);
+    const double H = static_cast<double>(tex.h);
+    const double W = static_cast<double>(tex.w);
     for (const Tile& t : tex.tiles) {
-        const double x0 = origin_x + static_cast<double>(t.x) * step_x;
-        const double x1 = origin_x + static_cast<double>(t.x + t.w) * step_x;
-        const double y0 = origin_y + static_cast<double>(t.y) * step_y;
-        const double y1 = origin_y + static_cast<double>(t.y + t.h) * step_y;
+        const double tx = static_cast<double>(t.x);
+        const double ty = static_cast<double>(t.y);
+        const double tw = static_cast<double>(t.w);
+        const double th = static_cast<double>(t.h);
+        double dx = tx, dy = ty, dw = tw, dh = th;
+        float u_tl, v_tl, u_bl, v_bl, u_tr, v_tr, u_br, v_br;
+        switch (rot) {
+        case 1: // 90 CW: (sx, sy) -> (H - sy, sx)
+            dx = H - (ty + th);
+            dy = tx;
+            dw = th;
+            dh = tw;
+            u_tl = t.u0; v_tl = t.v1;
+            u_bl = t.u1; v_bl = t.v1;
+            u_tr = t.u0; v_tr = t.v0;
+            u_br = t.u1; v_br = t.v0;
+            break;
+        case 2: // 180: (sx, sy) -> (W - sx, H - sy)
+            dx = W - (tx + tw);
+            dy = H - (ty + th);
+            u_tl = t.u1; v_tl = t.v1;
+            u_bl = t.u1; v_bl = t.v0;
+            u_tr = t.u0; v_tr = t.v1;
+            u_br = t.u0; v_br = t.v0;
+            break;
+        case 3: // 270 CW: (sx, sy) -> (sy, W - sx)
+            dx = ty;
+            dy = W - (tx + tw);
+            dw = th;
+            dh = tw;
+            u_tl = t.u1; v_tl = t.v0;
+            u_bl = t.u0; v_bl = t.v0;
+            u_tr = t.u1; v_tr = t.v1;
+            u_br = t.u0; v_br = t.v1;
+            break;
+        default:
+            u_tl = t.u0; v_tl = t.v0;
+            u_bl = t.u0; v_bl = t.v1;
+            u_tr = t.u1; v_tr = t.v0;
+            u_br = t.u1; v_br = t.v1;
+            break;
+        }
+        const double x0 = origin_x + dx * step_x;
+        const double x1 = origin_x + (dx + dw) * step_x;
+        const double y0 = origin_y + dy * step_y;
+        const double y1 = origin_y + (dy + dh) * step_y;
         if (x1 <= 0.0 || x0 >= static_cast<double>(view_w) || y1 <= 0.0 ||
             y0 >= static_cast<double>(view_h))
             continue;
@@ -502,7 +549,7 @@ void GlRenderer::draw_tiles(const Texture& tex, double origin_x, double origin_y
         const float yt = static_cast<float>(1.0 - y0 * inv_h);
         const float yb = static_cast<float>(1.0 - y1 * inv_h);
         glBindTexture(GL_TEXTURE_2D, t.id);
-        draw_quad(xl, yt, xr, yb, t.u0, t.v0, t.u1, t.v1);
+        draw_quad(xl, yt, xr, yb, u_tl, v_tl, u_bl, v_bl, u_tr, v_tr, u_br, v_br);
     }
 }
 
@@ -576,7 +623,8 @@ bool GlRenderer::render(const Frame& f) {
         if (step_x > 0.0 && step_y > 0.0) {
             glActiveTexture(GL_TEXTURE0);
             glUniform1f(mPremulLoc, idx > 0 ? 1.0f : 0.0f);
-            draw_tiles(tex, tx, ty, step_x, step_y, f.buf_w, f.buf_h);
+            draw_tiles(tex, tx, ty, step_x, step_y, f.buf_w, f.buf_h,
+                       f.rotation);
         }
     }
 
@@ -585,7 +633,7 @@ bool GlRenderer::render(const Frame& f) {
             return false;
         glActiveTexture(GL_TEXTURE0);
         glUniform1f(mPremulLoc, 0.0f);
-        draw_tiles(mOverlayTex, 0.0, 0.0, 1.0, 1.0, f.buf_w, f.buf_h);
+        draw_tiles(mOverlayTex, 0.0, 0.0, 1.0, 1.0, f.buf_w, f.buf_h, 0);
     }
 
     if (eglSwapBuffers(mDisplay, mSurface) != EGL_TRUE) {
