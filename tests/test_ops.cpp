@@ -1394,6 +1394,33 @@ void test_icc_extraction() {
 }
 #endif
 
+void test_png16() {
+    using namespace aether;
+    std::vector<uint8_t> bytes;
+    std::string err;
+    CHECK(read_file(std::string(AETHER_FIXTURE_DIR) + "/png16.png", &bytes, &err));
+    Image img;
+    CHECK(decode_image(bytes.data(), bytes.size(), &img, &err));
+    CHECK(img.w == 2 && img.h == 2);
+    if (img.w == 2 && img.h == 2) {
+        // 16-bit samples are reduced to 8 bits by taking the high byte, with
+        // no implicit gamma conversion (same for the libpng and stb backends).
+        const uint8_t expected[2][2][3] = {
+            {{0x12, 0x56, 0x9A}, {0xFF, 0x80, 0x01}},
+            {{0x00, 0xFF, 0x80}, {0x11, 0x22, 0x33}},
+        };
+        for (int y = 0; y < 2; ++y) {
+            for (int x = 0; x < 2; ++x) {
+                uint8_t p[4];
+                get(img, x, y, p);
+                for (int c = 0; c < 3; ++c)
+                    CHECK(p[c] == expected[y][x][c]);
+                CHECK(p[3] == 255);
+            }
+        }
+    }
+}
+
 void test_render_rotation() {
     using namespace aether;
     Image src = Image::create(3, 2);
@@ -1597,6 +1624,7 @@ int main() {
     test_trash();
     test_decode_limits();
     test_mip_selection();
+    test_png16();
 #ifdef AETHER_LCMS2
     test_color_management();
     test_icc_extraction();

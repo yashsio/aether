@@ -2,6 +2,7 @@
 
 #include <png.h>
 
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -52,10 +53,31 @@ Image decode_png(const uint8_t* data, size_t size, std::string* err) {
         return {};
     }
 
-    image.format = PNG_FORMAT_RGBA;
+    const int w = static_cast<int>(image.width);
+    const int h = static_cast<int>(image.height);
+    // The simplified API's 8-bit read path converts 16-bit samples assuming
+    // they are linear, which brightens ordinary sRGB-encoded 16-bit PNGs.
+    // Aether never converts implicitly (embedded ICC is applied by the
+    // loader), so read 16-bit files raw and reduce them like stb does.
+    const bool sixteen_bit = (image.format & PNG_FORMAT_FLAG_LINEAR) != 0;
+    image.format = sixteen_bit ? PNG_FORMAT_RGBA | PNG_FORMAT_FLAG_LINEAR
+                               : PNG_FORMAT_RGBA;
     try {
-        Image img = Image::create(static_cast<int>(image.width),
-                                  static_cast<int>(image.height));
+        if (sixteen_bit) {
+            std::vector<uint16_t> raw(static_cast<size_t>(w) * h * 4);
+            if (!png_image_finish_read(&image, nullptr, raw.data(), 0, nullptr)) {
+                if (err && err->empty())
+                    *err = image.message[0] ? image.message : "png decode failed";
+                png_image_free(&image);
+                return {};
+            }
+            png_image_free(&image);
+            Image img = Image::create(w, h);
+            for (size_t i = 0; i < img.px.size(); ++i)
+                img.px[i] = static_cast<uint8_t>(raw[i] >> 8);
+            return img;
+        }
+        Image img = Image::create(w, h);
         if (!png_image_finish_read(&image, nullptr, img.px.data(), 0, nullptr)) {
             if (err && err->empty())
                 *err = image.message[0] ? image.message : "png decode failed";
