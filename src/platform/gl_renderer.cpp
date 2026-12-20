@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <new>
+#include <stdexcept>
 
 namespace aether {
 
@@ -142,10 +144,7 @@ void GlRenderer::cleanup() {
     if (mDisplay != EGL_NO_DISPLAY && mContext != EGL_NO_CONTEXT &&
         eglGetCurrentContext() == mContext) {
         delete_image_textures();
-        if (mOverlayTex.id) {
-            glDeleteTextures(1, &mOverlayTex.id);
-            mOverlayTex = {};
-        }
+        delete_texture(mOverlayTex);
         if (mProgram) {
             glDeleteProgram(mProgram);
             mProgram = 0;
@@ -266,13 +265,28 @@ bool GlRenderer::init_gl() {
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glUseProgram(mProgram);
     glUniform1i(mTexLoc, 0);
+
+    GLint max_tex = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    // GLES2 guarantees at least 64; keep a tiny floor so bordered tiling
+    // always has at least a 1x1 inner tile.
+    mMaxTex = std::max(3, static_cast<int>(max_tex));
     return true;
 }
 
-void GlRenderer::delete_image_textures() {
-    for (TexLevel& t : mLevels)
+void GlRenderer::delete_texture(Texture& tex) {
+    for (Tile& t : tex.tiles)
         if (t.id)
             glDeleteTextures(1, &t.id);
+    tex.tiles.clear();
+    tex.w = tex.h = 0;
+}
+
+void GlRenderer::delete_image_textures() {
+    for (Texture& t : mLevels)
+        delete_texture(t);
     mLevels.clear();
     mCachedBase = nullptr;
     mCachedBaseData = nullptr;
@@ -281,14 +295,15 @@ void GlRenderer::delete_image_textures() {
     mCachedMipData.clear();
 }
 
-bool GlRenderer::upload_level(TexLevel* tex, const uint8_t* data, int w, int h) {
-    if (!tex || !data || w <= 0 || h <= 0)
+bool GlRenderer::upload_tile(Tile* tile, const uint8_t* data, int w, int h) {
+    if (!tile || !data || w <= 0 || h <= 0)
         return false;
-    if (!tex->id)
-        glGenTextures(1, &tex->id);
-    if (!tex->id)
+    if (!tile->id)
+        glGenTextures(1, &tile->id);
+    if (!tile->id)
         return false;
-    glBindTexture(GL_TEXTURE_2D, tex->id);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tile->id);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -297,12 +312,98 @@ bool GlRenderer::upload_level(TexLevel* tex, const uint8_t* data, int w, int h) 
     }
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
     if (glGetError() != GL_NO_ERROR) {
-        glDeleteTextures(1, &tex->id);
-        tex->id = 0;
+        glDeleteTextures(1, &tile->id);
+        tile->id = 0;
         return false;
     }
+    tile->tex_w = w;
+    tile->tex_h = h;
+    return true;
+}
+
+bool GlRenderer::upload_texture(Texture* tex, const uint8_t* data, int w, int h) {
+    if (!tex)
+        return false;
+    delete_texture(*tex);
+    if (!data || w <= 0 || h <= 0)
+        return false;
+
     tex->w = w;
     tex->h = h;
+
+    // Fast path: a single ordinary texture when the level fits the driver.
+    if (w <= mMaxTex && h <= mMaxTex) {
+        Tile t;
+        t.id = 0;
+        t.x = 0;
+        t.y = 0;
+        t.w = w;
+        t.h = h;
+        t.u0 = 0.0f;
+        t.v0 = 0.0f;
+        t.u1 = 1.0f;
+        t.v1 = 1.0f;
+        if (!upload_tile(&t, data, w, h)) {
+            delete_texture(*tex);
+            return false;
+        }
+        tex->tiles.push_back(t);
+        return true;
+    }
+
+    // Large levels are split into tiles with a one-pixel duplicated border.
+    // The border makes GL_LINEAR sampling at tile seams equal to sampling the
+    // untiled image, avoiding visible seams at any zoom or mip level.
+    constexpr int kTileChunk = 2048;
+    const int inner_cap = std::max(1, std::min(mMaxTex - 2, kTileChunk));
+    try {
+        std::vector<uint8_t> buf;
+        for (int ty = 0; ty < h; ty += inner_cap) {
+            const int th = std::min(inner_cap, h - ty);
+            for (int tx = 0; tx < w; tx += inner_cap) {
+                const int tw = std::min(inner_cap, w - tx);
+                const int tex_w = tw + 2;
+                const int tex_h = th + 2;
+                const size_t row_bytes = static_cast<size_t>(tex_w) * 4;
+                buf.resize(row_bytes * static_cast<size_t>(tex_h));
+                const int sx_left = std::max(0, tx - 1);
+                const int sx_right = std::min(w - 1, tx + tw);
+                for (int row = 0; row < tex_h; ++row) {
+                    const int sy = std::clamp(ty + row - 1, 0, h - 1);
+                    const uint8_t* src =
+                        data + static_cast<size_t>(sy) * static_cast<size_t>(w) * 4;
+                    uint8_t* dst = buf.data() + static_cast<size_t>(row) * row_bytes;
+                    std::memcpy(dst, src + static_cast<size_t>(sx_left) * 4, 4);
+                    std::memcpy(dst + 4,
+                                src + static_cast<size_t>(tx) * 4,
+                                static_cast<size_t>(tw) * 4);
+                    std::memcpy(dst + 4 + static_cast<size_t>(tw) * 4,
+                                src + static_cast<size_t>(sx_right) * 4, 4);
+                }
+                Tile t;
+                t.id = 0;
+                t.x = tx;
+                t.y = ty;
+                t.w = tw;
+                t.h = th;
+                t.u0 = 1.0f / static_cast<float>(tex_w);
+                t.v0 = 1.0f / static_cast<float>(tex_h);
+                t.u1 = static_cast<float>(tw + 1) / static_cast<float>(tex_w);
+                t.v1 = static_cast<float>(th + 1) / static_cast<float>(tex_h);
+                if (!upload_tile(&t, buf.data(), tex_w, tex_h)) {
+                    delete_texture(*tex);
+                    return false;
+                }
+                tex->tiles.push_back(t);
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        delete_texture(*tex);
+        return false;
+    } catch (const std::length_error&) {
+        delete_texture(*tex);
+        return false;
+    }
     return true;
 }
 
@@ -327,16 +428,21 @@ bool GlRenderer::sync_image_textures(const Frame& f) {
     delete_image_textures();
     if (!f.base || f.base->empty())
         return true;
+    // Upload the CPU-generated premultiplied mip chain instead of calling
+    // glGenerateMipmap: GLES2 restricts mipmapped textures to power-of-two
+    // dimensions, and filtering straight-alpha level 0 on the GPU would leave
+    // dark fringes on transparent edges. Sharing the CPU chain keeps the GPU
+    // and CPU renderers pixel-compatible and supports arbitrary image sizes.
     const size_t mip_count = f.mips ? f.mips->size() : 0;
     mLevels.resize(mip_count + 1);
-    if (!upload_level(&mLevels[0], f.base->px.data(), f.base->w, f.base->h)) {
+    if (!upload_texture(&mLevels[0], f.base->px.data(), f.base->w, f.base->h)) {
         delete_image_textures();
         mError = "image texture upload failed";
         return false;
     }
     for (size_t i = 0; i < mip_count; ++i) {
         const Image& mip = (*f.mips)[i];
-        if (!upload_level(&mLevels[i + 1], mip.px.data(), mip.w, mip.h)) {
+        if (!upload_texture(&mLevels[i + 1], mip.px.data(), mip.w, mip.h)) {
             delete_image_textures();
             mError = "mip texture upload failed";
             return false;
@@ -353,13 +459,16 @@ bool GlRenderer::sync_image_textures(const Frame& f) {
     return true;
 }
 
-void GlRenderer::draw_quad(float xl, float yt, float xr, float yb) {
+void GlRenderer::draw_quad(float xl, float yt, float xr, float yb, float u0, float v0,
+                           float u1, float v1) {
     // Quad spans [xl,xr] x [yb,yt] in NDC (yt top); the static vertex order
     // is top-left, bottom-left, top-right, bottom-right with matching UVs.
     const GLfloat pos[8] = {xl, yt, xl, yb, xr, yt, xr, yb};
+    const GLfloat uv[8] = {u0, v0, u0, v1, u1, v0, u1, v1};
     glBindBuffer(GL_ARRAY_BUFFER, mPosBuf);
     glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(pos), pos);
     glBindBuffer(GL_ARRAY_BUFFER, mUvBuf);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(uv), uv);
     glEnableVertexAttribArray(static_cast<GLuint>(mPosLoc));
     glEnableVertexAttribArray(static_cast<GLuint>(mUvLoc));
     glBindBuffer(GL_ARRAY_BUFFER, mPosBuf);
@@ -372,6 +481,29 @@ void GlRenderer::draw_quad(float xl, float yt, float xr, float yb) {
     glDisableVertexAttribArray(static_cast<GLuint>(mPosLoc));
     glDisableVertexAttribArray(static_cast<GLuint>(mUvLoc));
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+void GlRenderer::draw_tiles(const Texture& tex, double origin_x, double origin_y,
+                            double step_x, double step_y, int view_w, int view_h) {
+    if (tex.tiles.empty() || view_w <= 0 || view_h <= 0)
+        return;
+    const double inv_w = 2.0 / static_cast<double>(view_w);
+    const double inv_h = 2.0 / static_cast<double>(view_h);
+    for (const Tile& t : tex.tiles) {
+        const double x0 = origin_x + static_cast<double>(t.x) * step_x;
+        const double x1 = origin_x + static_cast<double>(t.x + t.w) * step_x;
+        const double y0 = origin_y + static_cast<double>(t.y) * step_y;
+        const double y1 = origin_y + static_cast<double>(t.y + t.h) * step_y;
+        if (x1 <= 0.0 || x0 >= static_cast<double>(view_w) || y1 <= 0.0 ||
+            y0 >= static_cast<double>(view_h))
+            continue;
+        const float xl = static_cast<float>(x0 * inv_w - 1.0);
+        const float xr = static_cast<float>(x1 * inv_w - 1.0);
+        const float yt = static_cast<float>(1.0 - y0 * inv_h);
+        const float yb = static_cast<float>(1.0 - y1 * inv_h);
+        glBindTexture(GL_TEXTURE_2D, t.id);
+        draw_quad(xl, yt, xr, yb, t.u0, t.v0, t.u1, t.v1);
+    }
 }
 
 bool GlRenderer::sync_overlay(const Frame& f) {
@@ -388,14 +520,15 @@ bool GlRenderer::sync_overlay(const Frame& f) {
     key.append(reinterpret_cast<const char*>(&bs), sizeof(bs));
     key.append(reinterpret_cast<const char*>(&w), sizeof(w));
     key.append(reinterpret_cast<const char*>(&h), sizeof(h));
-    if (mOverlayKey == key && mOverlayTex.id && mOverlayTex.w == w &&
+    if (mOverlayKey == key && !mOverlayTex.tiles.empty() && mOverlayTex.w == w &&
         mOverlayTex.h == h)
         return true;
 
     if (mOverlayImage.w != w || mOverlayImage.h != h)
         mOverlayImage = Image::create(w, h);
     render_overlays_rgba(f, &mOverlayImage);
-    if (!upload_level(&mOverlayTex, mOverlayImage.px.data(), w, h)) {
+    if (!upload_texture(&mOverlayTex, mOverlayImage.px.data(), w, h)) {
+        mOverlayKey.clear();
         mError = "overlay texture upload failed";
         return false;
     }
@@ -433,22 +566,17 @@ bool GlRenderer::render(const Frame& f) {
             idx = static_cast<int>(std::ceil(-std::log2(eff) - 1e-9));
         const int max_level = f.mips ? static_cast<int>(f.mips->size()) : 0;
         idx = std::clamp(idx, 0, std::min(max_level, static_cast<int>(mLevels.size()) - 1));
-        const TexLevel& tex = mLevels[static_cast<size_t>(idx)];
+        const Texture& tex = mLevels[static_cast<size_t>(idx)];
 
         const double s = f.buf_scale;
         const double tx = f.offx * s;
         const double ty = f.offy * s;
-        const double tw = f.base->w * f.scale * s;
-        const double th = f.base->h * f.scale * s;
-        if (tw > 0.0 && th > 0.0) {
-            const float xl = static_cast<float>(tx / f.buf_w * 2.0 - 1.0);
-            const float xr = static_cast<float>((tx + tw) / f.buf_w * 2.0 - 1.0);
-            const float yt = static_cast<float>(1.0 - ty / f.buf_h * 2.0);
-            const float yb = static_cast<float>(1.0 - (ty + th) / f.buf_h * 2.0);
+        const double step_x = f.scale * s;
+        const double step_y = f.scale * s;
+        if (step_x > 0.0 && step_y > 0.0) {
             glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, tex.id);
             glUniform1f(mPremulLoc, idx > 0 ? 1.0f : 0.0f);
-            draw_quad(xl, yt, xr, yb);
+            draw_tiles(tex, tx, ty, step_x, step_y, f.buf_w, f.buf_h);
         }
     }
 
@@ -456,9 +584,8 @@ bool GlRenderer::render(const Frame& f) {
         if (!sync_overlay(f))
             return false;
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, mOverlayTex.id);
         glUniform1f(mPremulLoc, 0.0f);
-        draw_quad(-1.0f, 1.0f, 1.0f, -1.0f);
+        draw_tiles(mOverlayTex, 0.0, 0.0, 1.0, 1.0, f.buf_w, f.buf_h);
     }
 
     if (eglSwapBuffers(mDisplay, mSurface) != EGL_TRUE) {

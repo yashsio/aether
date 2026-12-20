@@ -37,8 +37,15 @@ public:
     bool render(const Frame& f);
 
 private:
-    struct TexLevel {
+    struct Tile {
         GLuint id = 0;
+        int x = 0, y = 0;       // inner image-space origin
+        int w = 0, h = 0;       // inner dimensions
+        int tex_w = 0, tex_h = 0; // uploaded dimensions (inner + border)
+        float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+    };
+    struct Texture {
+        std::vector<Tile> tiles;
         int w = 0, h = 0;
     };
 
@@ -47,11 +54,16 @@ private:
     bool create_program();
     void cleanup();
     void delete_image_textures();
+    void delete_texture(Texture& tex);
     bool image_textures_current(const Frame& f) const;
     bool sync_image_textures(const Frame& f);
-    bool upload_level(TexLevel* tex, const uint8_t* data, int w, int h);
+    bool upload_tile(Tile* tile, const uint8_t* data, int w, int h);
+    bool upload_texture(Texture* tex, const uint8_t* data, int w, int h);
     bool sync_overlay(const Frame& f);
-    void draw_quad(float xl, float yt, float xr, float yb);
+    void draw_tiles(const Texture& tex, double origin_x, double origin_y, double step_x,
+                    double step_y, int view_w, int view_h);
+    void draw_quad(float xl, float yt, float xr, float yb, float u0, float v0,
+                   float u1, float v1);
 
     wl_display* mWlDisplay = nullptr;
     wl_surface* mWlSurface = nullptr;
@@ -71,17 +83,19 @@ private:
     GLint mPremulLoc = -1;
     GLuint mPosBuf = 0;
     GLuint mUvBuf = 0;
+    int mMaxTex = 0;
 
     // Level 0 is the straight-alpha full resolution image; levels 1.. are the
     // premultiplied CPU mips (matching the CPU renderer's level selection).
-    std::vector<TexLevel> mLevels;
+    // Levels larger than GL_MAX_TEXTURE_SIZE are split into bordered tiles.
+    std::vector<Texture> mLevels;
     const Image* mCachedBase = nullptr;
     const uint8_t* mCachedBaseData = nullptr;
     int mCachedBaseW = 0, mCachedBaseH = 0;
     const std::vector<Image>* mCachedMips = nullptr;
     std::vector<const uint8_t*> mCachedMipData;
 
-    TexLevel mOverlayTex;
+    Texture mOverlayTex;
     Image mOverlayImage;
     std::string mOverlayKey;
 };
