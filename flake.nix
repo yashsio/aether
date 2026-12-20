@@ -52,6 +52,7 @@
               libnsgif
               libglvnd
               mesa
+              llvmPackages.openmp
               clang-tools
               gdb
               valgrind
