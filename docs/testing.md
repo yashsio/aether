@@ -13,7 +13,8 @@ ctest --test-dir build --output-on-failure
 - Rotation, mip generation, EXIF orientation.
 - Codec round-trips and saved-file behavior.
 - Animated GIF/APNG/WebP decoding plus the streaming `AnimationSource`
-  interface (frame counts, restart, pixel caps).
+  interface (frame counts, restart, pixel caps), including HEIF sequences and
+  JPEG XL animations from the fixtures in `tests/fixtures/`.
 - Optional system codecs when compiled in: TIFF round-trip and oversized-IFD
   rejection, embedded HEIC and JXL fixtures, a generated DNG fixture for RAW
   (`tests/fixtures/tiny.dng`, reproducible with `make_dng.py`), librsvg CSS

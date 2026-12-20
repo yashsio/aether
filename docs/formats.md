@@ -36,8 +36,8 @@ fallback.
 | libjpeg-turbo | `AETHER_JPEG` | `AETHER_LIBJPEG` | `jpg`, `jpeg`, `jpe` | yes, preferred | yes | - |
 | libraw | `AETHER_RAW` | `AETHER_RAW` | `dng`, `cr2`, `cr3`, `nef`, `arw`, `raf`, `rw2`, `orf`, `pef`, ... | yes | - | - |
 | libtiff | `AETHER_TIFF` | `AETHER_TIFF` | `tif`, `tiff` | yes | yes | - |
-| libheif | `AETHER_HEIF` | `AETHER_HEIF` | `heic`, `heif`, `avif` | yes | - | first frame only |
-| libjxl | `AETHER_JXL` | `AETHER_JXL` | `jxl` | yes | - | first frame only |
+| libheif | `AETHER_HEIF` | `AETHER_HEIF` | `heic`, `heif`, `avif` | yes | - | image sequences |
+| libjxl | `AETHER_JXL` | `AETHER_JXL` | `jxl` | yes | - | animation |
 | librsvg | `AETHER_RSVG` | `AETHER_RSVG` | `svg` | yes, preferred | - | - |
 | libwebp | `AETHER_WEBP` | `AETHER_WEBP` | `webp` | yes | yes (lossless) | animated, streaming |
 
@@ -50,8 +50,9 @@ Notes:
   configure time when no system copy exists.
 - SVG always works: librsvg is used when present, and documents it rejects
   fall back to nanosvg.
-- libheif handles HEIC/HEIF stills and AVIF. libjxl decodes the first frame of
-  an animation only.
+- libheif handles HEIC/HEIF stills and AVIF, and streams HEIF image sequences
+  (animated HEIC/AVIF). libjxl streams JPEG XL animations. The still decoder
+  keeps the first frame; the animation source yields all of them.
 - libraw handles camera RAW, including TIFF-based containers (DNG, CR2, NEF,
   ARW, ...). It is registered before libtiff: libraw parses the TIFF header,
   rejects ordinary TIFFs and they fall through to libtiff. RAW has no encoder,
@@ -78,6 +79,13 @@ interface (`src/image/animation.hpp`):
 - GIF: in-house decoder and compositor.
 - APNG: in-house decoder over the PNG chunks.
 - Animated WebP: libwebp demux (optional).
+- HEIF image sequences: libheif track API (optional).
+- JPEG XL animations: libjxl frame events (optional).
+
+HEIF sequences and JPEG XL animations do not expose a frame count in their
+headers, so `frame_count()` returns 0 for them; the player treats that as
+"animated" and keeps decoding until the source reports the end. The cumulative
+pixel budget still applies.
 
 The loader keeps frame 0 in `LoadedImage::still` and opens the streaming decoder
 for the remaining frames. Frames are decoded on demand as the animation timer

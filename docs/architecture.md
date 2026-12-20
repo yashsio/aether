@@ -84,6 +84,11 @@ happen after it is released. Workers never touch Wayland objects.
 - `anim_data` - encoded bytes retained because the source reads from them.
 - `svg` - the original SVG document for later re-rasterization.
 
+Sources are GIF, APNG, animated WebP, HEIF image sequences and JPEG XL
+animations. HEIF/JXL do not expose a frame count up front, so `frame_count()`
+returns 0 there; `LoadedImage::animated()` treats any count other than 1 as
+animated and the app tracks the index without a modulus.
+
 On each animation timer tick, `App::advance_animation()` pulls the next frame;
 at the end it calls `restart()` and decodes frame 0 again. A decode failure
 marks the animation failed and keeps the last good frame visible. Because only
