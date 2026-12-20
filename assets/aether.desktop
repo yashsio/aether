@@ -1,12 +1,14 @@
 [Desktop Entry]
 Type=Application
+Version=1.5
 Name=Aether
 GenericName=Image Viewer
-Comment=Minimal, fast Wayland image viewer
+Comment=Minimal, fast Wayland-native image viewer
 Exec=aether %F
 Icon=aether
 Terminal=false
 Categories=Graphics;Viewer;
-MimeType=image/png;image/jpeg;image/bmp;image/x-bmp;image/x-ms-bmp;image/gif;image/tga;image/x-tga;image/x-hdr;image/vnd.adobe.photoshop;image/x-portable-pixmap;image/x-portable-graymap;image/x-portable-bitmap;image/x-pnm;image/webp;image/svg+xml;
+Keywords=image;viewer;photo;picture;gallery;wayland;png;jpeg;webp;svg;raw;heif;jxl;
 StartupNotify=true
 StartupWMClass=aether
+MimeType=image/png;image/jpeg;image/bmp;image/x-bmp;image/x-ms-bmp;image/gif;image/tga;image/x-tga;image/vnd.radiance;image/vnd.adobe.photoshop;image/x-portable-anymap;image/x-portable-pixmap;image/x-portable-graymap;image/x-portable-bitmap;image/x-pic;image/webp;image/svg+xml;image/tiff;image/heic;image/heif;image/avif;image/jxl;image/x-dcraw;image/x-adobe-dng;image/x-canon-cr2;image/x-canon-cr3;image/x-canon-crw;image/x-nikon-nef;image/x-nikon-nrw;image/x-sony-arw;image/x-sony-sr2;image/x-sony-srf;image/x-fuji-raf;image/x-panasonic-rw2;image/x-olympus-orf;image/x-pentax-pef;image/x-samsung-srw;image/x-sigma-x3f;image/x-minolta-mrw;image/x-hasselblad-3fr;image/x-phaseone-iiq;image/x-epson-erf;image/x-kodak-dcr;image/x-kodak-kdc;image/x-leica-rwl;image/x-mamiya-mef;
