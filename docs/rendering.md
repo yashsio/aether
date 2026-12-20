@@ -32,9 +32,13 @@ The buffer coordinate of the image origin is `off * buf_scale` and its size is
 - Computes the clipped destination rectangle. If the image does not cover the
   whole buffer, the buffer is cleared to opaque black first (the surface is
   ARGB8888 with no compositor blur, so every output pixel must be opaque).
-- Selects a mip level: for effective magnification `eff = scale * buf_scale`
-  below 1, level `ceil(-log2(eff))`, clamped to the available levels. Level 0 is
-  the straight-alpha base; levels 1.. are premultiplied mips.
+- Selects a mip level with `mip_level_for_scale()`: for effective
+  magnification `eff = scale * buf_scale` below 1, level `floor(-log2(eff))`,
+  clamped to the available levels. This never magnifies a smaller mip (the
+  previous `ceil` rule did, by up to 2x, which made fit mode look blurry
+  compared with 1:1) and never minifies by more than 2x, where bilinear's 2x2
+  footprint still covers the source. Level 0 is the straight-alpha base;
+  levels 1.. are premultiplied mips.
 - Exact integer-aligned 1:1 copies skip filtering entirely.
 - General scaling uses separable bilinear filtering: horizontal taps are
   computed once, source rows are horizontally resampled into planar RGBA row
