@@ -6,6 +6,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace aether {
@@ -30,10 +31,12 @@ Image decode_heif(const uint8_t* data, size_t size, std::string* err) {
             *err = "not enough memory for HEIF decoder";
         return {};
     }
-    const auto fail = [&](const char* msg) {
-        heif_context_free(ctx);
+    // libheif error messages can live inside the context; copy them before
+    // freeing it (and before releasing the handle that produced them).
+    const auto fail = [&](std::string msg) {
         if (err && err->empty())
-            *err = msg;
+            *err = std::move(msg);
+        heif_context_free(ctx);
         return Image{};
     };
 
@@ -60,9 +63,10 @@ Image decode_heif(const uint8_t* data, size_t size, std::string* err) {
     heif_image* decoded = nullptr;
     e = heif_decode_image(handle, &decoded, heif_colorspace_RGB,
                           heif_chroma_interleaved_RGBA, nullptr);
+    std::string decode_error = e.message ? e.message : "HEIF decode failed";
     heif_image_handle_release(handle);
     if (e.code != heif_error_Ok || !decoded)
-        return fail(e.message ? e.message : "HEIF decode failed");
+        return fail(std::move(decode_error));
 
     int stride = 0;
     const uint8_t* plane =
