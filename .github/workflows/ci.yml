@@ -53,7 +53,7 @@ jobs:
             cmake -B build-baseline -DCMAKE_BUILD_TYPE=Debug \
               -DAETHER_GL=OFF -DAETHER_WEBP=OFF -DAETHER_PNG=OFF \
               -DAETHER_JPEG=OFF -DAETHER_TIFF=OFF -DAETHER_HEIF=OFF \
-              -DAETHER_JXL=OFF -DAETHER_RSVG=OFF \
+              -DAETHER_JXL=OFF -DAETHER_RSVG=OFF -DAETHER_COLOR=OFF \
               -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
               -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
             cmake --build build-baseline -j"$(nproc)"
