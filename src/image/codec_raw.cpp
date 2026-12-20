@@ -3,6 +3,7 @@
 #include <libraw/libraw.h>
 
 #include <cstring>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -79,15 +80,19 @@ Image decode_raw(const uint8_t* data, size_t size, std::string* err) {
         if (!mem || mem_err != LIBRAW_SUCCESS) {
             if (err)
                 *err = std::string("raw: ") + libraw_strerror(mem_err);
-            LibRaw::dcraw_clear_mem(mem);
+            if (mem)
+                LibRaw::dcraw_clear_mem(mem);
             return {};
         }
+        // The processed buffer is released by libraw's own deleter on every
+        // path, including exceptions from Image::create below.
+        const std::unique_ptr<libraw_processed_image_t, decltype(&LibRaw::dcraw_clear_mem)>
+            mem_guard(mem, &LibRaw::dcraw_clear_mem);
         if (mem->type != LIBRAW_IMAGE_BITMAP || mem->bits != 8 ||
             (mem->colors != 3 && mem->colors != 4) || mem->width == 0 ||
             mem->height == 0) {
             if (err)
                 *err = "raw: unsupported output image";
-            LibRaw::dcraw_clear_mem(mem);
             return {};
         }
         // Orientation handling can swap or pad the dimensions slightly, so
@@ -96,12 +101,18 @@ Image decode_raw(const uint8_t* data, size_t size, std::string* err) {
                               &reason, "RAW image")) {
             if (err)
                 *err = reason;
-            LibRaw::dcraw_clear_mem(mem);
             return {};
         }
 
         const int w = mem->width, h = mem->height;
         const int channels = mem->colors;
+        if (static_cast<size_t>(mem->data_size) <
+            static_cast<size_t>(w) * static_cast<size_t>(h) *
+                static_cast<size_t>(channels)) {
+            if (err)
+                *err = "raw: decoded image is truncated";
+            return {};
+        }
         Image img = Image::create(w, h);
         const uint8_t* src = mem->data;
         for (int y = 0; y < h; ++y) {
@@ -114,7 +125,6 @@ Image decode_raw(const uint8_t* data, size_t size, std::string* err) {
                 src += channels;
             }
         }
-        LibRaw::dcraw_clear_mem(mem);
         return img;
     } catch (const std::bad_alloc&) {
         if (err)
