@@ -108,6 +108,31 @@ The library under test is compiled with `-fsanitize=fuzzer-no-link,address,
 undefined`, so coverage instrumentation, memory-error detection and
 undefined-behavior checks all apply to the decoder code.
 
+## Benchmarking
+
+`aether_bench` (`tests/bench.cpp`) measures the hot paths and is intentionally
+not part of CTest:
+
+```sh
+./build/aether_bench                        # 4096x3072 image, 1280x800 buffer, 20 iters
+./build/aether_bench --iters 50 --size 2048x1536
+```
+
+It reports median and minimum wall time (and MP/s where meaningful) for:
+
+- CPU composition at 1:1, exact fit, 2x upscale and 90/180/270 degree
+  rotations (fit is computed per rotation from the displayed dimensions),
+- mip generation,
+- overlay rasterization (metadata + help + status),
+- decoding PNG, BMP, TGA and JPEG; PNG/JPEG go through the preferred system
+  backend when it is compiled in.
+
+Numbers are machine-dependent and nothing is asserted. Use them to compare
+before/after a change. One useful baseline insight: rotated 1:1 composition is
+an order of magnitude slower than the unrotated path because it reads source
+columns (16 KB strides) instead of rows - the benchmark exists to track
+exactly that kind of regression.
+
 ## Local build matrix
 
 Recommended before releasing a change:
