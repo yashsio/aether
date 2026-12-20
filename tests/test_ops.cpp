@@ -1116,6 +1116,29 @@ void test_optional_codecs() {
 #endif
 }
 
+void test_mip_selection() {
+    using aether::mip_level_for_scale;
+    // Magnification (or 1:1) always uses the full-resolution level.
+    CHECK(mip_level_for_scale(4.0, 5) == 0);
+    CHECK(mip_level_for_scale(1.0, 5) == 0);
+    // Just below 1:1 must stay at full resolution instead of jumping to a
+    // half-size mip that would be magnified (the old ceil() rule's blur).
+    CHECK(mip_level_for_scale(0.99, 5) == 0);
+    CHECK(mip_level_for_scale(0.75, 5) == 0);
+    // Exact powers pick that level; in between, the larger mip is used so it
+    // is never magnified.
+    CHECK(mip_level_for_scale(0.5, 5) == 1);
+    CHECK(mip_level_for_scale(0.49, 5) == 1);
+    CHECK(mip_level_for_scale(0.26, 5) == 1);
+    CHECK(mip_level_for_scale(0.25, 5) == 2);
+    CHECK(mip_level_for_scale(0.1, 5) == 3);
+    // Clamped to the available levels and safe for degenerate input.
+    CHECK(mip_level_for_scale(0.001, 5) == 5);
+    CHECK(mip_level_for_scale(0.5, 0) == 0);
+    CHECK(mip_level_for_scale(0.0, 5) == 0);
+    CHECK(mip_level_for_scale(-1.0, 5) == 0);
+}
+
 void test_render_rotation() {
     using namespace aether;
     Image src = Image::create(3, 2);
@@ -1317,6 +1340,7 @@ int main() {
     test_exif_orientation();
     test_trash();
     test_decode_limits();
+    test_mip_selection();
     test_render_rotation();
     test_render_is_opaque();
     if (g_failures) {

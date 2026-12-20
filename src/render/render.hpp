@@ -3,6 +3,8 @@
 #include "image/image.hpp"
 #include "text/text.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -53,6 +55,19 @@ inline void display_dimensions(int w, int h, int quarter_turns, int* out_w,
         *out_w = w;
         *out_h = h;
     }
+}
+
+// Pick the mip level for an effective magnification `eff` (source pixels per
+// destination pixel) out of `max_level` available levels below full
+// resolution. The level is floor(log2(1/eff)): the selected mip is never
+// magnified (magnifying a smaller level is what makes fit mode look blurry)
+// and never minified by more than 2x, where bilinear's 2x2 footprint still
+// covers the source.
+inline int mip_level_for_scale(double eff, int max_level) {
+    if (!(eff > 0.0) || eff >= 1.0 || max_level <= 0)
+        return 0;
+    const int level = static_cast<int>(std::floor(-std::log2(eff) + 1e-9));
+    return std::clamp(level, 0, max_level);
 }
 
 // Compose into `px` (XRGB8888, buf_w * buf_h, tightly packed, top-left origin).

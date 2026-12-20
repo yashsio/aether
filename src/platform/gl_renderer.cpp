@@ -750,12 +750,10 @@ bool GlRenderer::render(const Frame& f) {
     if (have_image) {
         if (!sync_image_textures(f))
             return false;
-        const double eff = f.scale * f.buf_scale;
-        int idx = 0;
-        if (eff < 1.0 && eff > 0.0)
-            idx = static_cast<int>(std::ceil(-std::log2(eff) - 1e-9));
         const int max_level = f.mips ? static_cast<int>(f.mips->size()) : 0;
-        idx = std::clamp(idx, 0, std::min(max_level, static_cast<int>(mLevels.size()) - 1));
+        const int idx =
+            std::min(mip_level_for_scale(f.scale * f.buf_scale, max_level),
+                     static_cast<int>(mLevels.size()) - 1);
         const Texture& tex = mLevels[static_cast<size_t>(idx)];
 
         const double s = f.buf_scale;

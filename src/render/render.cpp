@@ -187,16 +187,8 @@ void draw_image_rotated(const Frame& f, const Image& lvl, const Bounds& b,
 void draw_image(const Frame& f, uint32_t* px, const Bounds& b) {
     if (!f.base || !b.valid())
         return;
-    const double eff = f.scale * f.buf_scale; // source pixels per destination pixel
-    int idx = 0;
-    if (eff < 1.0 && eff > 0.0) {
-        // Pick the smallest mip that still covers the target resolution:
-        // sampling it magnifies by <=2x, which keeps the filter in a
-        // cache-friendly source range and avoids minification aliasing.
-        idx = static_cast<int>(std::ceil(-std::log2(eff) - 1e-9));
-    }
     const int max_level = f.mips ? static_cast<int>(f.mips->size()) : 0;
-    idx = std::clamp(idx, 0, max_level);
+    const int idx = mip_level_for_scale(f.scale * f.buf_scale, max_level);
     const bool premultiplied = idx > 0;
     const Image& lvl = premultiplied ? (*f.mips)[idx - 1] : *f.base;
     if (normalized_rotation(f.rotation) != 0) {
