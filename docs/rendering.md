@@ -40,10 +40,14 @@ The buffer coordinate of the image origin is `off * buf_scale` and its size is
   computed once, source rows are horizontally resampled into planar RGBA row
   caches (two-entry LRU), and vertical blending is SSE2-vectorized where
   available.
-- Rotated views use `draw_image_rotated()`: for each destination pixel it maps
-  back into source space with the inverse quarter-turn transform and samples
-  bilinearly. The unrotated fast path's row cache cannot be reused because
-  rotation turns scanlines sideways.
+- Rotated views use `draw_image_rotated()`: it maps each destination pixel
+  back into source space with the inverse quarter-turn transform. The
+  destination is walked in 32x32 tiles (transposed for 90/270 degrees) so the
+  rotated source reads stay sequential and cache-resident; without that,
+  rotation turns sequential source rows into columns and misses the cache on
+  nearly every sample. Exact 1:1 rotated views skip filtering entirely and
+  permute texels directly. The unrotated fast path's row cache cannot be
+  reused because rotation turns scanlines sideways.
 - Overlays (metadata, help, status) are drawn last as rounded translucent black
   panels with the embedded font.
 
