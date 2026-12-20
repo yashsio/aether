@@ -51,7 +51,6 @@ toff_t seek_proc(thandle_t handle, toff_t off, int whence) {
 
 int close_proc(thandle_t) { return 0; }
 
-tmsize_t null_read_proc(thandle_t, void*, tmsize_t) { return 0; }
 tmsize_t null_write_proc(thandle_t, void*, tmsize_t) { return -1; }
 
 toff_t size_proc(thandle_t handle) {

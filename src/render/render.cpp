@@ -78,7 +78,9 @@ void draw_image_rotated(const Frame& f, const Image& lvl, const Bounds& b,
             int y0 = std::min(static_cast<int>(sy), lh - 1);
             const int x1 = std::min(x0 + 1, lw - 1);
             const int y1 = std::min(y0 + 1, lh - 1);
+            // NOLINTNEXTLINE(bugprone-incorrect-roundings): weights are >= 0
             uint32_t fx = static_cast<uint32_t>((sx - x0) * 128.0 + 0.5);
+            // NOLINTNEXTLINE(bugprone-incorrect-roundings): weights are >= 0
             uint32_t fy = static_cast<uint32_t>((sy - y0) * 128.0 + 0.5);
             if (fx > 128)
                 fx = 128;
@@ -183,6 +185,7 @@ void draw_image(const Frame& f, uint32_t* px, const Bounds& b) {
         int ux0 = static_cast<int>(u);
         if (ux0 >= lvl.w)
             ux0 = lvl.w - 1;
+        // NOLINTNEXTLINE(bugprone-incorrect-roundings): weights are >= 0
         uint32_t fx = static_cast<uint32_t>((u - ux0) * 128.0 + 0.5);
         if (fx > 128)
             fx = 128;
@@ -263,6 +266,7 @@ void draw_image(const Frame& f, uint32_t* px, const Bounds& b) {
         if (vy0 >= lvl.h)
             vy0 = lvl.h - 1;
         const int vy1 = std::min(vy0 + 1, lvl.h - 1);
+        // NOLINTNEXTLINE(bugprone-incorrect-roundings): weights are >= 0
         uint32_t fy = static_cast<uint32_t>((v - vy0) * 128.0 + 0.5);
         if (fy > 128)
             fy = 128;

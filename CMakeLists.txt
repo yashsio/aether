@@ -117,7 +117,9 @@ add_library(aether_core STATIC
     src/text/text.cpp
     src/render/render.cpp
     src/app.cpp)
-target_include_directories(aether_core PUBLIC src "${GEN_DIR}" third_party third_party/stb)
+target_include_directories(aether_core PUBLIC src "${GEN_DIR}")
+# Vendored code is third-party: SYSTEM keeps its warnings out of our builds.
+target_include_directories(aether_core SYSTEM PUBLIC third_party third_party/stb)
 target_link_libraries(aether_core PUBLIC Threads::Threads)
 
 set(AETHER_CODEC_STATUS "  stb/nanosvg: built-in baseline (png, jpeg, bmp, tga, gif, hdr, psd, pnm, svg)")
@@ -207,7 +209,8 @@ add_executable(aether
     "${GEN_DIR}/fractional-scale-v1-client-protocol.h"
     "${GEN_DIR}/viewporter-protocol.c"
     "${GEN_DIR}/viewporter-client-protocol.h")
-target_include_directories(aether PRIVATE src "${GEN_DIR}" third_party third_party/stb)
+target_include_directories(aether PRIVATE src "${GEN_DIR}")
+target_include_directories(aether SYSTEM PRIVATE third_party third_party/stb)
 target_link_libraries(aether PRIVATE aether_core PkgConfig::WAYLAND PkgConfig::WAYLAND_CURSOR
                                       PkgConfig::XKBCOMMON)
 target_compile_definitions(aether PRIVATE AETHER_VERSION="${PROJECT_VERSION}")
@@ -242,8 +245,8 @@ add_test(NAME app COMMAND aether_app_tests)
 # available, so the target only exists when the GL backend is built.
 if(AETHER_GL AND EGL_FOUND)
     add_executable(aether_gl_tests tests/test_gl.cpp src/platform/gl_renderer.cpp)
-    target_include_directories(aether_gl_tests PRIVATE src "${GEN_DIR}" third_party
-                                                    third_party/stb)
+    target_include_directories(aether_gl_tests PRIVATE src "${GEN_DIR}")
+    target_include_directories(aether_gl_tests SYSTEM PRIVATE third_party third_party/stb)
     target_link_libraries(aether_gl_tests PRIVATE aether_core PkgConfig::EGL
                                                  PkgConfig::WAYLAND)
     target_compile_definitions(aether_gl_tests PRIVATE AETHER_GL=1)
