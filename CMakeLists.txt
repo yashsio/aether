@@ -90,6 +90,19 @@ option(AETHER_HEIF "Enable HEIF/AVIF via system libheif when available" ON)
 option(AETHER_JXL "Enable JPEG XL via system libjxl when available" ON)
 option(AETHER_RSVG "Enable full SVG via system librsvg when available" ON)
 option(AETHER_GL "Use the EGL/GLES2 renderer when available (falls back to wl_shm)" ON)
+# libFuzzer targets for the image decoders (dev only). Requires Clang.
+option(AETHER_FUZZ "Build libFuzzer targets for the image decoders" OFF)
+if(AETHER_FUZZ)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR
+            "AETHER_FUZZ requires Clang for libFuzzer; configure with "
+            "-DCMAKE_CXX_COMPILER=clang++")
+    endif()
+    # Instrument the whole library for coverage and memory errors; the fuzz
+    # executables add the libFuzzer main at link time.
+    add_compile_options(-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+endif()
 
 add_library(aether_core STATIC
     src/image/codecs.cpp
@@ -235,4 +248,15 @@ if(AETHER_GL AND EGL_FOUND)
                                                  PkgConfig::WAYLAND)
     target_compile_definitions(aether_gl_tests PRIVATE AETHER_GL=1)
     add_test(NAME gl COMMAND aether_gl_tests)
+endif()
+
+if(AETHER_FUZZ)
+    # Run e.g.:
+    #   ./fuzz_decode -dict=tests/fuzz/aether.dict tests/fuzz/corpus
+    #   ./fuzz_animation -dict=tests/fuzz/aether.dict tests/fuzz/corpus
+    foreach(fuzzer fuzz_decode fuzz_animation)
+        add_executable(${fuzzer} tests/fuzz/${fuzzer}.cpp)
+        target_link_libraries(${fuzzer} PRIVATE aether_core)
+        target_link_options(${fuzzer} PRIVATE -fsanitize=fuzzer)
+    endforeach()
 endif()
