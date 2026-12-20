@@ -252,6 +252,14 @@ bool color_manage_image(const std::vector<uint8_t>& icc, Image* img, std::string
             *err = "invalid ICC profile";
         return false;
     }
+    if (cmsGetColorSpace(src) != cmsSigRgbData) {
+        // The decoded image is always RGB(A); a gray or CMYK profile cannot
+        // be applied to it meaningfully.
+        cmsCloseProfile(src);
+        if (err)
+            *err = "unsupported ICC profile color space";
+        return false;
+    }
     cmsHPROFILE dst = cmsCreate_sRGBProfile();
     if (!dst) {
         cmsCloseProfile(src);

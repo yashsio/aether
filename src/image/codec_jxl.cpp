@@ -181,6 +181,10 @@ public:
                     if (err)
                         *err = "not enough memory to decode JPEG XL animation";
                     return false;
+                } catch (const std::length_error&) {
+                    if (err)
+                        *err = "JPEG XL animation frame is too large";
+                    return false;
                 }
                 if (JxlDecoderSetImageOutBuffer(mDec, &format, mBuf.data(),
                                                mBuf.size()) != JXL_DEC_SUCCESS) {

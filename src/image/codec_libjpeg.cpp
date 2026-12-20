@@ -80,13 +80,17 @@ Image decode_jpeg(const uint8_t* data, size_t size, std::string* err) {
     const int w = static_cast<int>(cinfo.output_width);
     const int h = static_cast<int>(cinfo.output_height);
     const int comps = cinfo.output_components;
-    std::string reason;
-    if (!check_dimensions(w, h, limits::kMaxImagePixels, &reason, "JPEG image")) {
-        jpeg_destroy_decompress(&cinfo);
-        delete bufs;
-        if (err)
-            *err = reason;
-        return {};
+    {
+        // Scoped so no non-trivial object is alive when libjpeg longjmps
+        // from the scanline loop below.
+        std::string reason;
+        if (!check_dimensions(w, h, limits::kMaxImagePixels, &reason, "JPEG image")) {
+            jpeg_destroy_decompress(&cinfo);
+            delete bufs;
+            if (err)
+                *err = reason;
+            return {};
+        }
     }
     if (comps != 1 && comps != 3 && comps != 4) {
         jpeg_destroy_decompress(&cinfo);
