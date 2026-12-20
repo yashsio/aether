@@ -1,0 +1,94 @@
+# Format support
+
+Aether has two codec tiers:
+
+1. **Baseline codecs**, always compiled in from vendored sources
+   (`third_party/stb`, `third_party/nanosvg`) plus Aether's own GIF/APNG
+   animation decoders. Common images always work offline.
+2. **Optional system codecs**, detected at configure time through
+   `pkg-config`. A missing library only removes that format; configuration
+   still succeeds and prints the status of every backend.
+
+System adapters register *before* the baseline codecs, so when both can
+decode a format the system library is preferred. The baseline remains as a
+fallback.
+
+## Baseline (always available)
+
+| Codec | Extensions | Decode | Encode | Animation |
+| --- | --- | --- | --- | --- |
+| PNG (stb) | `png` | yes | yes | APNG, streaming |
+| JPEG (stb) | `jpg`, `jpeg`, `jpe` | yes | yes | - |
+| BMP | `bmp` | yes | yes | - |
+| TGA | `tga` | yes | yes | - |
+| GIF | `gif` | yes (stb) | - | animated, streaming (in-house decoder) |
+| HDR | `hdr` | yes | - | - |
+| PSD | `psd` | yes | - | - |
+| PNM | `pnm`, `ppm`, `pgm`, `pbm` | yes | - | - |
+| PIC | `pic` | yes | - | - |
+| SVG (nanosvg) | `svg` | yes | - | - |
+
+## Optional system codecs
+
+| Library | CMake option | Compile macro | Extensions | Decode | Encode | Animation |
+| --- | --- | --- | --- | --- | --- | --- |
+| libpng | `AETHER_PNG` | `AETHER_LIBPNG` | `png` | yes, preferred | yes | APNG |
+| libjpeg-turbo | `AETHER_JPEG` | `AETHER_LIBJPEG` | `jpg`, `jpeg`, `jpe` | yes, preferred | yes | - |
+| libtiff | `AETHER_TIFF` | `AETHER_TIFF` | `tif`, `tiff` | yes | yes | - |
+| libheif | `AETHER_HEIF` | `AETHER_HEIF` | `heic`, `heif`, `avif` | yes | - | first frame only |
+| libjxl | `AETHER_JXL` | `AETHER_JXL` | `jxl` | yes | - | first frame only |
+| librsvg | `AETHER_RSVG` | `AETHER_RSVG` | `svg` | yes, preferred | - | - |
+| libwebp | `AETHER_WEBP` | `AETHER_WEBP` | `webp` | yes | yes (lossless) | animated, streaming |
+
+Notes:
+
+- All optional codecs default to `ON` (WebP included); each is used only if
+  its pkg-config modules are found.
+- WebP has no baseline implementation. Without libwebp, WebP files are simply
+  not opened. `AETHER_WEBP_FETCH=ON` downloads a pinned libwebp 1.6.0 at
+  configure time when no system copy exists.
+- SVG always works: librsvg is used when present, and documents it rejects
+  fall back to nanosvg.
+- libheif handles HEIC/HEIF stills and AVIF. libjxl decodes the first frame of
+  an animation only.
+- TIFF dimensions are checked before allocating the raster.
+
+## Encoders
+
+Used by rotation save (`Ctrl+S`) and by `save_image()`:
+
+- Always: PNG, JPEG, BMP, TGA.
+- With libwebp: WebP (lossless).
+- With libtiff: TIFF.
+- SVG has no encoder (a PNG sibling is written instead).
+- GIF, HDR, PSD, PNM, PIC, HEIF and JXL have no encoder, so saving a rotation
+  of those formats fails with a status message while leaving the original
+  untouched.
+
+## Animation
+
+Animated containers are decoded through the streaming `AnimationSource`
+interface (`src/image/animation.hpp`):
+
+- GIF: in-house decoder and compositor.
+- APNG: in-house decoder over the PNG chunks.
+- Animated WebP: libwebp demux (optional).
+
+The loader keeps frame 0 in `LoadedImage::still` and opens the streaming decoder
+for the remaining frames. Frames are decoded on demand as the animation timer
+fires, so a long animation never materializes every frame in memory. The
+encoded bytes stay alive for the lifetime of the source (`anim_data`).
+
+## EXIF orientation
+
+JPEG and PNG decode paths read EXIF orientation and apply it so pixels are
+upright before display. See [limits-and-safety.md](limits-and-safety.md).
+
+## Adding a codec
+
+1. Write `register_<fmt>_codec(std::vector<Codec>&)` in its own translation
+   unit.
+2. Call it from `codecs()` in `src/image/codecs.cpp`, optionally behind a
+   CMake option (see `aether_add_optional_codec` in `CMakeLists.txt`).
+3. Implement decode, encode and/or an `open_animation` factory as needed by
+   filling the `Codec` struct.
