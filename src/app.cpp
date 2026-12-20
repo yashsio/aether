@@ -351,19 +351,20 @@ bool App::load_file(const std::string& path, bool rebuild_directory) {
             mPendingPath = abs;
             mFailedPath.clear();
             mFailedErr.clear();
-            // Drop queued prefetches so this request is decoded next,
-            // while keeping the worker busy on anything already in flight.
+            // Drop all queued decodes except this request: the user has
+            // moved on, and decoding skipped images (or prefetches) would
+            // only delay the one they are waiting for. In-flight work cannot
+            // be cancelled and still lands in the cache.
             std::deque<DecodeTask> kept;
             for (DecodeTask& t : mQueue) {
-                if (t.high) {
+                if (t.path == abs)
                     kept.push_back(std::move(t));
-                } else {
+                else
                     mQueuedPaths.erase(t.path);
-                }
             }
             mQueue = std::move(kept);
             if (!mQueuedPaths.count(abs) && !mInFlightPaths.count(abs)) {
-                mQueue.push_front({abs, true});
+                mQueue.push_front({abs});
                 mQueuedPaths.insert(abs);
             }
         }
@@ -443,7 +444,7 @@ void App::schedule_prefetch(const std::string& path) {
         return;
     if (mQueue.size() >= 4)
         return;
-    mQueue.push_back({path, false});
+    mQueue.push_back({path});
     mQueuedPaths.insert(path);
     mAsyncCv.notify_one();
 }

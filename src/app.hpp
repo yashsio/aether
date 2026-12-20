@@ -99,7 +99,6 @@ private:
     };
     struct DecodeTask {
         std::string path;
-        bool high = false;
     };
     void install_loaded(const std::shared_ptr<const LoadedImage>& loaded);
     void handle_load_failure(const std::string& path, const std::string& err);
