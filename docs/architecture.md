@@ -55,8 +55,10 @@ CPU and GPU renderers consume the same descriptor.
 Two worker threads decode files in the background:
 
 - `load_file()` resolves the absolute path, checks the LRU cache, and either
-  installs the cached image immediately or queues a decode request after
-  dropping stale prefetches.
+  installs the cached image immediately or queues a decode request. Queued
+  work for other paths (skipped images, prefetches) is dropped first, so the
+  latest request is decoded next; in-flight decodes cannot be cancelled and
+  still land in the cache.
 - Workers call `load_image_file()` (safe off the main thread) and insert the
   result into the cache under `mAsyncMutex`.
 - When the requested path finishes, the worker signals the main loop through
