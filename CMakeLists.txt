@@ -241,6 +241,10 @@ add_executable(aether_app_tests tests/test_app.cpp)
 target_link_libraries(aether_app_tests PRIVATE aether_core)
 add_test(NAME app COMMAND aether_app_tests)
 
+# Development benchmark for the hot paths; not registered with CTest.
+add_executable(aether_bench tests/bench.cpp)
+target_link_libraries(aether_bench PRIVATE aether_core)
+
 # Offscreen EGL/GLES2 renderer tests. They skip cleanly when no EGL driver is
 # available, so the target only exists when the GL backend is built.
 if(AETHER_GL AND EGL_FOUND)
