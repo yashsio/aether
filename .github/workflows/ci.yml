@@ -2,24 +2,40 @@ name: CI
 
 on:
   push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Build and test (ASan + UBSan)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Nix
         uses: cachix/install-nix-action@v32
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Nix store
+        uses: nix-community/cache-nix-action@v6
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Configure, build and test
         run: |
@@ -37,23 +53,30 @@ jobs:
   baseline:
     name: Build and test (baseline, no optional codecs)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Nix
         uses: cachix/install-nix-action@v32
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Cache Nix store
+        uses: nix-community/cache-nix-action@v6
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Configure, build and test
         run: |
           nix develop --command bash -c '
             set -euo pipefail
             cmake -B build-baseline -DCMAKE_BUILD_TYPE=Debug \
-              -DAETHER_GL=OFF -DAETHER_WEBP=OFF -DAETHER_PNG=OFF \
+              -DAETHER_GL=OFF -DAETHER_COLOR=OFF -DAETHER_WEBP=OFF -DAETHER_PNG=OFF \
               -DAETHER_JPEG=OFF -DAETHER_TIFF=OFF -DAETHER_HEIF=OFF \
-              -DAETHER_JXL=OFF -DAETHER_RSVG=OFF -DAETHER_COLOR=OFF \
+              -DAETHER_JXL=OFF -DAETHER_RSVG=OFF -DAETHER_RAW=OFF \
               -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
               -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
             cmake --build build-baseline -j"$(nproc)"
@@ -65,14 +88,21 @@ jobs:
   analysis:
     name: Static analysis (clang-tidy) and valgrind
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Nix
         uses: cachix/install-nix-action@v32
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Nix store
+        uses: nix-community/cache-nix-action@v6
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
 
       - name: clang-tidy
         run: |
@@ -104,4 +134,88 @@ jobs:
                 --errors-for-leak-kinds=definite --track-origins=yes \
                 "./build-mem/$t"
             done
+          '
+
+  flake:
+    name: Flake outputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Nix store
+        uses: nix-community/cache-nix-action@v6
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Evaluate outputs and build the package
+        run: |
+          nix flake check --no-build
+          nix build .#default --no-link
+          nix build .#aether --no-link
+          nix run .# -- --version
+
+  fuzz:
+    name: Fuzz smoke (Clang)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Nix store
+        uses: nix-community/cache-nix-action@v6
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build and run the fuzzers
+        run: |
+          nix develop --command bash -c '
+            set -euo pipefail
+            CC=clang CXX=clang++ \
+              cmake -B build-fuzz -DAETHER_FUZZ=ON -DAETHER_GL=OFF
+            cmake --build build-fuzz -j"$(nproc)"
+            ./build-fuzz/fuzz_decode    -max_total_time=30 tests/fuzz/corpus
+            ./build-fuzz/fuzz_animation -max_total_time=30 tests/fuzz/corpus
+          '
+
+  aarch64:
+    name: Build and test (aarch64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Nix store
+        uses: nix-community/cache-nix-action@v6
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Configure, build and test
+        run: |
+          nix develop --command bash -c '
+            set -euo pipefail
+            cmake -B build -DCMAKE_BUILD_TYPE=Release
+            cmake --build build -j"$(nproc)"
+            ctest --test-dir build --output-on-failure
           '
