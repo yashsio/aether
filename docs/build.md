@@ -136,13 +136,10 @@ is absent.
 
 ## CI
 
-GitHub Actions runs three jobs, all inside `nix develop`:
-
-1. Full build with system codecs and the GPU backend compiled in, under
-   AddressSanitizer + UndefinedBehaviorSanitizer.
-2. Baseline build with all optional codecs and GPU disabled, also under the
-   sanitizers, to guarantee the hermetic configuration keeps working.
-3. Analysis: clang-tidy over `src/` and valgrind on the test binaries.
+CI runs on pushes to main, PRs targeting main and manual dispatches, with
+the Nix store cached. Jobs: full sanitizer build, hermetic baseline,
+clang-tidy + valgrind, flake evaluation and package build, a 30-second
+libFuzzer smoke run per target, and an aarch64 Release build with tests.
 
 When EGL/GLES2 is found, CTest also runs the offscreen GPU renderer test
 (`gl`, from `tests/test_gl.cpp`); it skips cleanly if no EGL driver can be

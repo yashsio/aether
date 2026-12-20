@@ -158,15 +158,10 @@ for the full configurations.
 
 ## CI
 
-`.github/workflows/ci.yml` has three jobs, all in `nix develop`:
-
-1. **Sanitizers, full**: system codecs plus the GPU backend compiled in, with
-   ASan + UBSan.
-2. **Baseline**: all optional codecs, color management and the GPU backend
-   disabled, also with ASan + UBSan, guaranteeing the hermetic configuration
-   still builds.
-3. **Analysis**: clang-tidy over `src/` (third-party warnings excluded) and
-   valgrind on both test binaries.
+CI runs on pushes to main, PRs targeting main and manual dispatches, with
+the Nix store cached. Jobs: full sanitizer build, hermetic baseline,
+clang-tidy + valgrind, flake evaluation and package build, a 30-second
+libFuzzer smoke run per target, and an aarch64 Release build with tests.
 
 ## GPU renderer tests
 
