@@ -32,6 +32,7 @@ cmake --install build --prefix ~/.local
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `AETHER_GL` | `ON` | Use EGL/GLES2 presentation when the modules are found |
+| `AETHER_FUZZ` | `OFF` | Build libFuzzer targets (requires Clang; see [testing.md](testing.md)) |
 | `AETHER_WEBP` | `ON` | Enable WebP if system libwebp is found |
 | `AETHER_WEBP_FETCH` | `OFF` | Download pinned libwebp 1.6.0 if no system copy exists |
 | `AETHER_WEBP_SYSTEM` | `ON` | Deprecated compatibility alias; system libwebp is always preferred |
