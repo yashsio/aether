@@ -41,6 +41,13 @@ Bounds image_bounds(const Frame& f) {
 // Bilinear sampling for rotated views. The unrotated fast path below works
 // in source scanline order; rotation would turn its row cache sideways, so
 // this path maps each destination pixel back into source space instead.
+//
+// Rotation also turns sequential source rows into columns (or vice versa),
+// which misses the cache on nearly every sample. The destination is walked
+// in small tiles instead: a tile maps to a small source rectangle, so both
+// the source reads and the destination writes stay resident. Inside a tile
+// the axis that maps to source rows is iterated in the outer loop, keeping
+// the inner loop's reads sequential.
 void draw_image_rotated(const Frame& f, const Image& lvl, const Bounds& b,
                         uint32_t* px, bool premultiplied) {
     const int rot = normalized_rotation(f.rotation);
@@ -50,61 +57,127 @@ void draw_image_rotated(const Frame& f, const Image& lvl, const Bounds& b,
     const double du = static_cast<double>(dw) / b.tw;
     const double dv = static_cast<double>(dh) / b.th;
     const uint32_t kBlack = 0xFF000000u;
-    for (int y = b.y0; y < b.y1; ++y) {
-        const double yd = (y + 0.5 - b.ty) * dv - 0.5;
-        uint32_t* o = px + static_cast<size_t>(y) * f.buf_w;
-        for (int x = b.x0; x < b.x1; ++x) {
-            const double xd = (x + 0.5 - b.tx) * du - 0.5;
-            double sx = xd, sy = yd;
+    // A quarter turn swaps the axes: iterate x outermost so consecutive inner
+    // iterations walk a source row rather than a source column.
+    const bool transpose = rot == 1 || rot == 3;
+
+    // Exact 1:1: the destination grid maps onto source texels, so no
+    // filtering is needed - just permute and premultiply.
+    if (du == 1.0 && dv == 1.0 && b.tx == std::floor(b.tx) &&
+        b.ty == std::floor(b.ty)) {
+        const int ox = static_cast<int>(b.tx);
+        const int oy = static_cast<int>(b.ty);
+        const auto copy = [&](int x, int y) {
+            const int xd = x - ox;
+            const int yd = y - oy;
+            int sx = xd, sy = yd;
             switch (rot) {
             case 1: // 90 CW
                 sx = yd;
-                sy = (lh - 1.0) - xd;
+                sy = (lh - 1) - xd;
                 break;
             case 2: // 180
-                sx = (lw - 1.0) - xd;
-                sy = (lh - 1.0) - yd;
+                sx = (lw - 1) - xd;
+                sy = (lh - 1) - yd;
                 break;
             case 3: // 270 CW
-                sx = (lw - 1.0) - yd;
+                sx = (lw - 1) - yd;
                 sy = xd;
                 break;
             default:
                 break;
             }
-            sx = std::clamp(sx, 0.0, static_cast<double>(lw - 1));
-            sy = std::clamp(sy, 0.0, static_cast<double>(lh - 1));
-            int x0 = std::min(static_cast<int>(sx), lw - 1);
-            int y0 = std::min(static_cast<int>(sy), lh - 1);
-            const int x1 = std::min(x0 + 1, lw - 1);
-            const int y1 = std::min(y0 + 1, lh - 1);
-            // NOLINTNEXTLINE(bugprone-incorrect-roundings): weights are >= 0
-            uint32_t fx = static_cast<uint32_t>((sx - x0) * 128.0 + 0.5);
-            // NOLINTNEXTLINE(bugprone-incorrect-roundings): weights are >= 0
-            uint32_t fy = static_cast<uint32_t>((sy - y0) * 128.0 + 0.5);
-            if (fx > 128)
-                fx = 128;
-            if (fy > 128)
-                fy = 128;
-            const uint32_t fx0 = 128 - fx;
-            const uint32_t fy0 = 128 - fy;
-            const uint8_t* row0 = lvl.row(y0);
-            const uint8_t* row1 = lvl.row(y1);
-            const auto channel = [&](int c) -> uint32_t {
-                const uint32_t h0 =
-                    (row0[x0 * 4 + c] * fx0 + row0[x1 * 4 + c] * fx + 64) >> 7;
-                const uint32_t h1 =
-                    (row1[x0 * 4 + c] * fx0 + row1[x1 * 4 + c] * fx + 64) >> 7;
-                return (h0 * fy0 + h1 * fy + 64) >> 7;
-            };
-            uint32_t r = channel(0), g = channel(1), bl = channel(2);
-            const uint32_t a = channel(3);
+            sx = std::clamp(sx, 0, lw - 1);
+            sy = std::clamp(sy, 0, lh - 1);
+            const uint8_t* p = lvl.row(sy) + static_cast<size_t>(sx) * 4;
+            uint32_t r = p[0], g = p[1], bl = p[2];
             if (!premultiplied) {
+                const uint32_t a = p[3];
                 r = (r * a + 127) / 255;
                 g = (g * a + 127) / 255;
                 bl = (bl * a + 127) / 255;
             }
-            o[x] = kBlack | (r << 16) | (g << 8) | bl;
+            px[static_cast<size_t>(y) * f.buf_w + x] = kBlack | (r << 16) | (g << 8) | bl;
+        };
+        if (transpose) {
+            for (int x = b.x0; x < b.x1; ++x)
+                for (int y = b.y0; y < b.y1; ++y)
+                    copy(x, y);
+        } else {
+            for (int y = b.y0; y < b.y1; ++y)
+                for (int x = b.x0; x < b.x1; ++x)
+                    copy(x, y);
+        }
+        return;
+    }
+
+    const auto sample = [&](int x, int y) {
+        const double xd = (x + 0.5 - b.tx) * du - 0.5;
+        const double yd = (y + 0.5 - b.ty) * dv - 0.5;
+        double sx = xd, sy = yd;
+        switch (rot) {
+        case 1: // 90 CW
+            sx = yd;
+            sy = (lh - 1.0) - xd;
+            break;
+        case 2: // 180
+            sx = (lw - 1.0) - xd;
+            sy = (lh - 1.0) - yd;
+            break;
+        case 3: // 270 CW
+            sx = (lw - 1.0) - yd;
+            sy = xd;
+            break;
+        default:
+            break;
+        }
+        sx = std::clamp(sx, 0.0, static_cast<double>(lw - 1));
+        sy = std::clamp(sy, 0.0, static_cast<double>(lh - 1));
+        int x0 = std::min(static_cast<int>(sx), lw - 1);
+        int y0 = std::min(static_cast<int>(sy), lh - 1);
+        const int x1 = std::min(x0 + 1, lw - 1);
+        const int y1 = std::min(y0 + 1, lh - 1);
+        // NOLINTNEXTLINE(bugprone-incorrect-roundings): weights are >= 0
+        uint32_t fx = static_cast<uint32_t>((sx - x0) * 128.0 + 0.5);
+        // NOLINTNEXTLINE(bugprone-incorrect-roundings): weights are >= 0
+        uint32_t fy = static_cast<uint32_t>((sy - y0) * 128.0 + 0.5);
+        if (fx > 128)
+            fx = 128;
+        if (fy > 128)
+            fy = 128;
+        const uint32_t fx0 = 128 - fx;
+        const uint32_t fy0 = 128 - fy;
+        const uint8_t* row0 = lvl.row(y0);
+        const uint8_t* row1 = lvl.row(y1);
+        const auto channel = [&](int c) -> uint32_t {
+            const uint32_t h0 = (row0[x0 * 4 + c] * fx0 + row0[x1 * 4 + c] * fx + 64) >> 7;
+            const uint32_t h1 = (row1[x0 * 4 + c] * fx0 + row1[x1 * 4 + c] * fx + 64) >> 7;
+            return (h0 * fy0 + h1 * fy + 64) >> 7;
+        };
+        uint32_t r = channel(0), g = channel(1), bl = channel(2);
+        const uint32_t a = channel(3);
+        if (!premultiplied) {
+            r = (r * a + 127) / 255;
+            g = (g * a + 127) / 255;
+            bl = (bl * a + 127) / 255;
+        }
+        px[static_cast<size_t>(y) * f.buf_w + x] = kBlack | (r << 16) | (g << 8) | bl;
+    };
+
+    constexpr int kTile = 32;
+    for (int ty = b.y0; ty < b.y1; ty += kTile) {
+        const int ty_end = std::min(ty + kTile, b.y1);
+        for (int tx = b.x0; tx < b.x1; tx += kTile) {
+            const int tx_end = std::min(tx + kTile, b.x1);
+            if (transpose) {
+                for (int x = tx; x < tx_end; ++x)
+                    for (int y = ty; y < ty_end; ++y)
+                        sample(x, y);
+            } else {
+                for (int y = ty; y < ty_end; ++y)
+                    for (int x = tx; x < tx_end; ++x)
+                        sample(x, y);
+            }
         }
     }
 }
