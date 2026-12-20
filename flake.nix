@@ -1,73 +1,72 @@
 {
-  description = "aether dev env";
+  description = "Aether - minimal, fast Wayland-native image viewer";
 
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-  };
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-  outputs = { self, nixpkgs }:
+  outputs =
+    { self, nixpkgs }:
     let
-      systems = [ "x86_64-linux" "aarch64-linux" ];
-      forAllSystems = nixpkgs.lib.genAttrs systems;
+      inherit (nixpkgs.lib) genAttrs getExe;
 
-      mkAether = pkgs: pkgs.stdenv.mkDerivation {
-        pname = "aether";
-        version = "0.2.0";
-        src = ./.;
-        nativeBuildInputs = with pkgs; [ cmake pkg-config wayland-scanner wayland-protocols ];
-        buildInputs = with pkgs; [ wayland libxkbcommon libffi libwebp libglvnd mesa ];
-        cmakeBuildType = "Release";
-        # FetchContent needs the network, which the Nix sandbox lacks.
-        # The dynamic build enables EGL/GLES2 by default when found; static
-        # binaries explicitly stay on the CPU/wl_shm path.
-        cmakeFlags = [ "-DAETHER_WEBP_SYSTEM=ON" ]
-          ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isStatic "-DAETHER_GL=OFF";
-        doCheck = true;
-      };
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+
+      forEachSystem =
+        perSystem:
+        genAttrs systems (
+          system:
+          perSystem {
+            pkgs = nixpkgs.legacyPackages.${system};
+            inherit system;
+          }
+        );
     in
     {
-      devShells = forAllSystems (system:
-        let pkgs = nixpkgs.legacyPackages.${system}; in
-        {
-          default = pkgs.mkShell {
-            name = "aether-dev";
-            packages = with pkgs; [
-              gcc
-              cmake
-              pkg-config
-              wayland
-              wayland-scanner
-              wayland-protocols
-              libxkbcommon
-              libffi
-              libwebp
-              libpng
-              libjpeg_turbo
-              libtiff
-              libheif
-              libjxl
-              librsvg
-              cairo
-              libraw
-              libnsgif
-              libglvnd
-              mesa
-              llvmPackages.openmp
-              clang-tools
-              gdb
-              valgrind
-            ];
-            shellHook = ''
-              echo "ready: cmake -B build && cmake --build build"
-            '';
-          };
-        });
+      overlays.default = final: prev: {
+        aether = final.callPackage ./nix/package.nix { };
+      };
 
-      packages = forAllSystems (system:
-        let pkgs = nixpkgs.legacyPackages.${system}; in
+      packages = forEachSystem (
+        { pkgs, ... }:
+        rec {
+          default = pkgs.callPackage ./nix/package.nix { };
+          aether = default;
+        }
+      );
+
+      apps = forEachSystem (
+        { system, ... }:
         {
-          default = mkAether pkgs;
-          static = mkAether pkgs.pkgsStatic;
-        });
+          default = {
+            type = "app";
+            program = getExe self.packages.${system}.default;
+          };
+        }
+      );
+
+      devShells = forEachSystem (
+        { pkgs, ... }:
+        {
+          default = pkgs.callPackage ./nix/devshell.nix { inherit pkgs; };
+        }
+      );
+
+      nixosModules.default =
+        { pkgs, lib, ... }:
+        {
+          imports = [ ./nix/nixos-module.nix ];
+          programs.aether.package =
+            lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        };
+
+      homeModules.default =
+        { pkgs, lib, ... }:
+        {
+          imports = [ ./nix/home-module.nix ];
+          programs.aether.package =
+            lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        };
     };
 }
