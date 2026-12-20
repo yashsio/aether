@@ -78,8 +78,17 @@ file(WRITE "${GEN_DIR}/font_data.hpp"
      "#pragma once\n"
      "static const unsigned char kFontData[] = {${FONT_BYTES}};\n")
 
-option(AETHER_WEBP "Enable WebP support" ON)
-option(AETHER_WEBP_SYSTEM "Use the system libwebp instead of downloading it" OFF)
+option(AETHER_WEBP "Enable WebP support when system libwebp is available" ON)
+option(AETHER_WEBP_FETCH "Download libwebp when no system copy is found" OFF)
+# Kept for compatibility with older build scripts. System libwebp is always
+# preferred; this option no longer forces a download.
+option(AETHER_WEBP_SYSTEM "Deprecated: system libwebp is always preferred" ON)
+option(AETHER_PNG "Use system libpng for PNG when available" ON)
+option(AETHER_JPEG "Use system libjpeg-turbo for JPEG when available" ON)
+option(AETHER_TIFF "Enable TIFF via system libtiff when available" ON)
+option(AETHER_HEIF "Enable HEIF/AVIF via system libheif when available" ON)
+option(AETHER_JXL "Enable JPEG XL via system libjxl when available" ON)
+option(AETHER_RSVG "Enable full SVG via system librsvg when available" ON)
 option(AETHER_GL "Use the EGL/GLES2 renderer when available (falls back to wl_shm)" ON)
 
 add_library(aether_core STATIC
@@ -98,13 +107,46 @@ add_library(aether_core STATIC
 target_include_directories(aether_core PUBLIC src "${GEN_DIR}" third_party third_party/stb)
 target_link_libraries(aether_core PUBLIC Threads::Threads)
 
-if(AETHER_WEBP)
-    target_sources(aether_core PRIVATE src/image/codec_webp.cpp)
-    target_compile_definitions(aether_core PUBLIC AETHER_WEBP=1)
-    if(AETHER_WEBP_SYSTEM)
-        pkg_check_modules(LIBWEBP REQUIRED IMPORTED_TARGET libwebp libwebpdemux)
-        target_link_libraries(aether_core PUBLIC PkgConfig::LIBWEBP)
+set(AETHER_CODEC_STATUS "  stb/nanosvg: built-in baseline (png, jpeg, bmp, tga, gif, hdr, psd, pnm, svg)")
+
+function(aether_add_optional_codec option pkg define source)
+    if(NOT ${option})
+        set(AETHER_CODEC_STATUS "${AETHER_CODEC_STATUS}\n  ${define}: disabled" PARENT_SCOPE)
+        return()
+    endif()
+    pkg_check_modules(PC_${define} QUIET IMPORTED_TARGET ${pkg})
+    if(PC_${define}_FOUND)
+        target_sources(aether_core PRIVATE ${source})
+        target_compile_definitions(aether_core PUBLIC ${define}=1)
+        target_link_libraries(aether_core PUBLIC PkgConfig::PC_${define})
+        set(AETHER_CODEC_STATUS
+            "${AETHER_CODEC_STATUS}\n  ${define}: system ${pkg} (${PC_${define}_VERSION})"
+            PARENT_SCOPE)
     else()
+        set(AETHER_CODEC_STATUS
+            "${AETHER_CODEC_STATUS}\n  ${define}: system ${pkg} not found; disabled"
+            PARENT_SCOPE)
+    endif()
+endfunction()
+
+# Optional hard-format backends. Missing libraries never fail configure; the
+# baseline stb/nanosvg codecs remain available for common formats.
+aether_add_optional_codec(AETHER_PNG libpng AETHER_LIBPNG src/image/codec_libpng.cpp)
+aether_add_optional_codec(AETHER_JPEG libjpeg AETHER_LIBJPEG src/image/codec_libjpeg.cpp)
+aether_add_optional_codec(AETHER_TIFF libtiff-4 AETHER_TIFF src/image/codec_tiff.cpp)
+aether_add_optional_codec(AETHER_HEIF libheif AETHER_HEIF src/image/codec_heif.cpp)
+aether_add_optional_codec(AETHER_JXL libjxl AETHER_JXL src/image/codec_jxl.cpp)
+aether_add_optional_codec(AETHER_RSVG librsvg-2.0 AETHER_RSVG src/image/codec_rsvg.cpp)
+
+if(AETHER_WEBP)
+    pkg_check_modules(PC_LIBWEBP QUIET IMPORTED_TARGET libwebp libwebpdemux)
+    if(PC_LIBWEBP_FOUND)
+        target_sources(aether_core PRIVATE src/image/codec_webp.cpp)
+        target_compile_definitions(aether_core PUBLIC AETHER_WEBP=1)
+        target_link_libraries(aether_core PUBLIC PkgConfig::PC_LIBWEBP)
+        set(AETHER_CODEC_STATUS
+            "${AETHER_CODEC_STATUS}\n  AETHER_WEBP: system libwebp/libwebpdemux (${PC_LIBWEBP_libwebp_VERSION})")
+    elseif(AETHER_WEBP_FETCH)
         include(FetchContent)
         FetchContent_Declare(libwebp
             URL https://github.com/webmproject/libwebp/archive/refs/tags/v1.6.0.tar.gz
@@ -121,9 +163,20 @@ if(AETHER_WEBP)
         set(WEBP_BUILD_EXTRAS OFF CACHE BOOL "" FORCE)
         set(WEBP_BUILD_LIBWEBPMUX OFF CACHE BOOL "" FORCE)
         FetchContent_MakeAvailable(libwebp)
+        target_sources(aether_core PRIVATE src/image/codec_webp.cpp)
+        target_compile_definitions(aether_core PUBLIC AETHER_WEBP=1)
         target_link_libraries(aether_core PUBLIC webp webpdemux)
+        set(AETHER_CODEC_STATUS "${AETHER_CODEC_STATUS}\n  AETHER_WEBP: downloaded libwebp 1.6.0")
+    else()
+        set(AETHER_CODEC_STATUS
+            "${AETHER_CODEC_STATUS}\n  AETHER_WEBP: system libwebp not found; WebP disabled (set AETHER_WEBP_FETCH=ON to download)")
     endif()
+else()
+    set(AETHER_CODEC_STATUS "${AETHER_CODEC_STATUS}\n  AETHER_WEBP: disabled")
 endif()
+
+message(STATUS "Image codecs:")
+message(STATUS "${AETHER_CODEC_STATUS}")
 
 add_executable(aether
     src/main.cpp

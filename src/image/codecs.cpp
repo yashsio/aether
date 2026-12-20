@@ -37,6 +37,25 @@ std::unique_ptr<AnimationSource> open_apng_animation_source(const uint8_t* data,
 #ifdef AETHER_WEBP
 std::unique_ptr<AnimationSource> open_webp_animation_source(const uint8_t* data, size_t size,
                                                             std::string* err);
+void register_webp_codec(std::vector<Codec>& v);
+#endif
+#ifdef AETHER_LIBPNG
+void register_libpng_codec(std::vector<Codec>& v);
+#endif
+#ifdef AETHER_LIBJPEG
+void register_libjpeg_codec(std::vector<Codec>& v);
+#endif
+#ifdef AETHER_TIFF
+void register_tiff_codec(std::vector<Codec>& v);
+#endif
+#ifdef AETHER_HEIF
+void register_heif_codec(std::vector<Codec>& v);
+#endif
+#ifdef AETHER_JXL
+void register_jxl_codec(std::vector<Codec>& v);
+#endif
+#ifdef AETHER_RSVG
+void register_rsvg_codec(std::vector<Codec>& v);
 #endif
 
 namespace {
@@ -154,18 +173,35 @@ void register_stb_codecs(std::vector<Codec>& v) {
 
 } // namespace
 
-#ifdef AETHER_WEBP
-void register_webp_codec(std::vector<Codec>& v); // codec_webp.cpp
-#endif
 void register_svg_codec(std::vector<Codec>& v); // codec_svg.cpp
 
 const std::vector<Codec>& codecs() {
     static const std::vector<Codec> all = [] {
         std::vector<Codec> v;
-        register_stb_codecs(v);
+        // System backends are registered before the stb baseline so they are
+        // preferred for decoding when present; stb remains the fallback.
+#ifdef AETHER_LIBPNG
+        register_libpng_codec(v);
+#endif
+#ifdef AETHER_LIBJPEG
+        register_libjpeg_codec(v);
+#endif
+#ifdef AETHER_TIFF
+        register_tiff_codec(v);
+#endif
+#ifdef AETHER_HEIF
+        register_heif_codec(v);
+#endif
+#ifdef AETHER_JXL
+        register_jxl_codec(v);
+#endif
 #ifdef AETHER_WEBP
         register_webp_codec(v);
 #endif
+#ifdef AETHER_RSVG
+        register_rsvg_codec(v);
+#endif
+        register_stb_codecs(v);
         register_svg_codec(v);
         return v;
     }();

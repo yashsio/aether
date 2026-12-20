@@ -29,6 +29,11 @@
 
 namespace aether {
 
+#ifdef AETHER_RSVG
+bool rasterize_svg_rsvg(const uint8_t* data, size_t size, double scale, Image* out,
+                        std::string* err);
+#endif
+
 namespace {
 
 // Rasterized SVGs are fixed-size bitmaps; cap the long edge so a hostile
@@ -61,6 +66,14 @@ Image rasterize_svg_impl(const uint8_t* data, size_t size, double zoom,
                          std::string* err) {
     if (!looks_like_svg(data, size))
         return {};
+#ifdef AETHER_RSVG
+    // Prefer the full system SVG renderer; the built-in nanosvg path stays
+    // available as a fallback for documents librsvg rejects.
+    Image rsvg_img;
+    std::string rsvg_err;
+    if (rasterize_svg_rsvg(data, size, zoom, &rsvg_img, &rsvg_err) && !rsvg_img.empty())
+        return rsvg_img;
+#endif
 
     // nsvgParse() mutates its input and requires a NUL terminator.
     std::vector<char> text(data, data + size);

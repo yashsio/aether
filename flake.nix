@@ -41,6 +41,15 @@
               libxkbcommon
               libffi
               libwebp
+              libpng
+              libjpeg_turbo
+              libtiff
+              libheif
+              libjxl
+              librsvg
+              cairo
+              libraw
+              libnsgif
               libglvnd
               mesa
               clang-tools
