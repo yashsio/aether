@@ -33,3 +33,31 @@ jobs:
             UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
               ctest --test-dir build --output-on-failure
           '
+
+  baseline:
+    name: Build and test (baseline, no optional codecs)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure, build and test
+        run: |
+          nix develop --command bash -c '
+            set -euo pipefail
+            cmake -B build-baseline -DCMAKE_BUILD_TYPE=Debug \
+              -DAETHER_GL=OFF -DAETHER_WEBP=OFF -DAETHER_PNG=OFF \
+              -DAETHER_JPEG=OFF -DAETHER_TIFF=OFF -DAETHER_HEIF=OFF \
+              -DAETHER_JXL=OFF -DAETHER_RSVG=OFF \
+              -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+              -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+            cmake --build build-baseline -j"$(nproc)"
+            ASAN_OPTIONS=detect_leaks=1 \
+            UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+              ctest --test-dir build-baseline --output-on-failure
+          '
