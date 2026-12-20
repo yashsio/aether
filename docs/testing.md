@@ -150,7 +150,7 @@ Recommended before releasing a change:
 | Baseline | none, color off | off | no |
 | Full, GL on | all | on | ASan + UBSan |
 | Baseline | none | off | ASan + UBSan |
-| Nix package | flake defaults | dynamic: on, static: off | - |
+| Nix package | flake defaults | on when EGL is found | - |
 | Fuzz (optional) | all | off | libFuzzer + ASan + UBSan |
 
 The matrix is run through `nix develop` so every optional library is present

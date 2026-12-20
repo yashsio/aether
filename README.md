@@ -46,6 +46,46 @@ Run the tests with:
 ctest --test-dir build --output-on-failure
 ```
 
+## Install with Nix
+
+Add the flake as an input:
+
+```nix
+{
+  inputs.aether.url = "github:yashsio/aether";
+}
+```
+
+Then enable it through the module (NixOS):
+
+```nix
+{
+  inputs,
+  ...
+}: {
+  imports = [ inputs.aether.nixosModules.default ];
+  programs.aether.enable = true;
+}
+```
+
+or with Home Manager:
+
+```nix
+{
+  imports = [ inputs.aether.homeModules.default ];
+  programs.aether.enable = true;
+}
+```
+
+Without a module, use the package or overlay directly:
+
+```nix
+environment.systemPackages = [ inputs.aether.packages.${pkgs.system}.default ];
+# or: nixpkgs.overlays = [ inputs.aether.overlays.default ];  ->  pkgs.aether
+```
+
+`nix run github:yashsio/aether -- image.png` runs it without installing.
+
 ## Documentation
 
 The detailed documentation lives in [docs/](docs/README.md):

@@ -88,15 +88,43 @@ cmake -B build-asan -DCMAKE_BUILD_TYPE=Debug \
 
 `nix develop` provides the full toolchain and every optional codec library
 (libpng, libjpeg-turbo, libtiff, libheif, libjxl, librsvg, cairo, libraw,
-libnsgif, libwebp), plus libglvnd/mesa for the GPU backend and clang-tidy,
-valgrind and gdb for analysis.
+libnsgif, libwebp, lcms2), plus libglvnd/mesa for the GPU backend and
+clang-tidy, valgrind and gdb for analysis.
 
-- `nix build .#default` builds the dynamic package with GPU support enabled
-  when EGL is found.
-- `nix build .#static` builds a static binary; it explicitly passes
-  `-DAETHER_GL=OFF` because EGL/GLES2 does not make sense for the static
-  package. The static package may be unsupported on some hosts depending on
-  the static libc support of the platform.
+The flake is also the install source (`x86_64-linux` and `aarch64-linux`):
+
+| Output | Purpose |
+| --- | --- |
+| `packages.<system>.default` / `.aether` | The viewer package |
+| `overlays.default` | Adds `pkgs.aether` to a nixpkgs instance |
+| `apps.<system>.default` | `nix run github:yashsio/aether` |
+| `nixosModules.default` | `programs.aether.enable` for NixOS |
+| `homeModules.default` | `programs.aether.enable` for Home Manager |
+| `devShells.<system>.default` | The development shell |
+
+Add it as an input:
+
+```nix
+{
+  inputs.aether.url = "github:yashsio/aether";
+}
+```
+
+and then use the module:
+
+```nix
+{
+  inputs,
+  ...
+}: {
+  imports = [ inputs.aether.nixosModules.default ];
+  programs.aether.enable = true;
+}
+```
+
+Without a module, `inputs.aether.packages.${pkgs.system}.default` can be added
+to `environment.systemPackages` or `home.packages`, or the overlay
+(`nixpkgs.overlays = [ inputs.aether.overlays.default ];`) provides `pkgs.aether`.
 
 ## WebP without a system copy
 
