@@ -35,6 +35,9 @@ public:
     // as a fixed navigation list (first one displayed).
     bool load_files(const std::vector<std::string>& paths);
 
+    // Show the keybind help overlay, for a window opened without an image.
+    void show_help_overlay();
+
     // Build the current frame descriptor for a physical buffer size.
     Frame frame(int buf_w, int buf_h) const;
     // Compose one frame into `px` (ARGB8888, buf_w * buf_h).

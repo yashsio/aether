@@ -63,6 +63,7 @@ void print_usage(FILE* out) {
                  "options:\n"
                  "  -h, --help     show this help and exit\n"
                  "  -V, --version  print version and exit\n"
+                 "  -w, --window   open a window even without images\n"
                  "  --             stop option parsing\n");
 }
 
@@ -71,6 +72,7 @@ void print_usage(FILE* out) {
 int main(int argc, char** argv) {
     std::vector<std::string> paths;
     bool options = true;
+    bool force_window = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (options && arg == "--") {
@@ -85,6 +87,10 @@ int main(int argc, char** argv) {
             std::printf("aether %s\n", AETHER_VERSION);
             return 0;
         }
+        if (options && (arg == "-w" || arg == "--window")) {
+            force_window = true;
+            continue;
+        }
         if (options && arg.size() > 1 && arg[0] == '-') {
             std::fprintf(stderr, "aether: unknown option '%s'\n", arg.c_str());
             print_usage(stderr);
@@ -92,7 +98,7 @@ int main(int argc, char** argv) {
         }
         paths.push_back(arg);
     }
-    if (paths.empty()) {
+    if (paths.empty() && !force_window) {
         print_usage(stderr);
         return 1;
     }
@@ -118,6 +124,8 @@ int main(int argc, char** argv) {
     Dnd dnd(conn, app, window);
 
     app.load_files(paths);
+    if (paths.empty())
+        app.show_help_overlay();
 
     Bench bench;
     wl_display* display = conn.display();
