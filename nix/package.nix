@@ -22,6 +22,8 @@
 , zlib
 , libglvnd
 , mesa
+, withGL ? true
+, withCodecs ? true
 }:
 
 stdenv.mkDerivation {
@@ -36,6 +38,7 @@ stdenv.mkDerivation {
     libxkbcommon
     libffi
     libwebp
+  ] ++ lib.optionals withCodecs [
     libpng
     libjpeg_turbo
     libtiff
@@ -46,6 +49,7 @@ stdenv.mkDerivation {
     libraw
     lcms2
     zlib
+  ] ++ lib.optionals withGL [
     libglvnd
     mesa
   ];
@@ -53,6 +57,17 @@ stdenv.mkDerivation {
   cmakeFlags = [
     "-DCMAKE_BUILD_TYPE=Release"
     "-DAETHER_WEBP_SYSTEM=ON"
+  ]
+  ++ lib.optionals (!withGL) [ "-DAETHER_GL=OFF" ]
+  ++ lib.optionals (!withCodecs) [
+    "-DAETHER_PNG=OFF"
+    "-DAETHER_JPEG=OFF"
+    "-DAETHER_TIFF=OFF"
+    "-DAETHER_HEIF=OFF"
+    "-DAETHER_JXL=OFF"
+    "-DAETHER_RSVG=OFF"
+    "-DAETHER_RAW=OFF"
+    "-DAETHER_COLOR=OFF"
   ];
 
   doCheck = true;

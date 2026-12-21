@@ -33,6 +33,12 @@
         rec {
           default = pkgs.callPackage ./nix/package.nix { };
           aether = default;
+          # Self-contained musl binary for the release tarball: core viewer
+          # with the built-in codecs and WebP, CPU renderer only.
+          static = pkgs.pkgsStatic.callPackage ./nix/package.nix {
+            withGL = false;
+            withCodecs = false;
+          };
         }
       );
 
