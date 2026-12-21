@@ -86,6 +86,10 @@ environment.systemPackages = [ inputs.aether.packages.${pkgs.system}.default ];
 
 `nix run github:yashsio/aether -- image.png` runs it without installing.
 
+Prebuilt static binaries (x86_64 and aarch64, core codecs plus WebP) are
+attached to [releases](https://github.com/yashsio/aether/releases) as tarballs
+with a `SHA256SUMS` file.
+
 ## Documentation
 
 The detailed documentation lives in [docs/](docs/README.md):

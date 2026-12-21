@@ -95,7 +95,8 @@ The flake is also the install source (`x86_64-linux` and `aarch64-linux`):
 
 | Output | Purpose |
 | --- | --- |
-| `packages.<system>.default` / `.aether` | The viewer package |
+| `packages.<system>.default` / `.aether` | The full viewer package (all optional codecs, GPU backend) |
+| `packages.<system>.static` | Self-contained musl release build: built-in codecs + WebP, CPU renderer |
 | `overlays.default` | Adds `pkgs.aether` to a nixpkgs instance |
 | `apps.<system>.default` | `nix run github:yashsio/aether` |
 | `nixosModules.default` | `programs.aether.enable` for NixOS |
@@ -133,6 +134,22 @@ fetches the pinned libwebp 1.6.0 tarball (SHA-256 verified) with CMake
 `FetchContent`, which needs network access at configure time. The default
 `OFF` keeps configuration hermetic and simply disables WebP when the library
 is absent.
+
+## Releases
+
+Pushing a tag matching `vMAJOR.MINOR.PATCH` (optionally with a `-prerelease`
+suffix) runs `.github/workflows/release.yml`. The tag must equal the CMake
+project version, and tags containing `-` are published as prereleases. The
+workflow can also be dispatched manually with the name of an existing tag.
+
+Each architecture builds `packages.<system>.static` (x86_64 and aarch64): a
+self-contained musl binary with the built-in codecs (PNG, JPEG, BMP, TGA,
+GIF, HDR, PSD, PNM, PIC, SVG) plus WebP, and the CPU renderer only. Optional
+system backends (libpng, libjpeg-turbo, libtiff, libheif, libjxl, librsvg,
+libraw, lcms2) and EGL/GLES2 are left out of the tarball; use the Nix package
+for those. Each tarball contains `bin/aether`, the desktop file, the icon,
+README and LICENSE. Both tarballs and a `SHA256SUMS` file are attached to the
+GitHub release.
 
 ## CI
 
