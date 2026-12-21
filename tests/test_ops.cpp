@@ -13,6 +13,10 @@
 #include "image/color.hpp"
 #endif
 
+#ifdef AETHER_TIFF
+#include <tiffio.h>
+#endif
+
 #include <sys/stat.h>
 
 #ifdef AETHER_LCMS2
@@ -891,6 +895,45 @@ void test_apng_and_animation_loader() {
     CHECK(!decode_anim_frames(p0.data(), p0.size(), &still, &err));
 }
 
+#ifdef AETHER_TIFF
+void test_tiff_page_count() {
+    using namespace aether;
+    const char* path = "aether_test_multipage.tiff";
+    TIFF* tif = TIFFOpen(path, "w");
+    CHECK(tif != nullptr);
+    if (tif) {
+        for (int page = 0; page < 2; ++page) {
+            TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, 2);
+            TIFFSetField(tif, TIFFTAG_IMAGELENGTH, 1);
+            TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 4);
+            TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
+            TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
+            TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+            TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB);
+            uint16_t extra = EXTRASAMPLE_UNASSALPHA;
+            TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, 1, &extra);
+            TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, 1);
+            uint8_t row[8] = {255, 0, 0, 255, 0, 255, 0, 255};
+            CHECK(TIFFWriteScanline(tif, row, 0, 0) >= 0);
+            CHECK(TIFFWriteDirectory(tif) == 1);
+        }
+        TIFFClose(tif);
+    }
+    std::vector<uint8_t> bytes;
+    std::string err;
+    CHECK(read_file(path, &bytes, &err));
+    CHECK(tiff_page_count(bytes.data(), bytes.size()) == 2);
+
+    // A single-page encode still reports one page.
+    Image img = Image::create(1, 1);
+    put(img, 0, 0, 1, 2, 3, 255);
+    CHECK(save_image(path, img, &err));
+    CHECK(read_file(path, &bytes, &err));
+    CHECK(tiff_page_count(bytes.data(), bytes.size()) == 1);
+    std::remove(path);
+}
+#endif
+
 void test_optional_animations() {
     using namespace aether;
     const std::string dir = AETHER_FIXTURE_DIR;
@@ -1657,6 +1700,9 @@ int main() {
     test_streaming_gif_source();
     test_apng_and_animation_loader();
     test_optional_animations();
+#ifdef AETHER_TIFF
+    test_tiff_page_count();
+#endif
 #ifdef AETHER_WEBP
     test_animated_webp();
 #endif
