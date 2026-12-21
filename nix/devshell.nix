@@ -29,6 +29,9 @@ pkgs.mkShell {
     libglvnd
     mesa
     llvmPackages.openmp
+    # Clang is needed for the libFuzzer targets (AETHER_FUZZ); it also brings
+    # the sanitizer/fuzzer runtimes that the fuzz build links against.
+    llvmPackages.clang
     clang-tools
     gdb
     valgrind
