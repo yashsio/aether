@@ -32,26 +32,35 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      - name: Check tag format and CMake version
+      - name: Check tag, version and changelog
         run: |
           set -euo pipefail
-          version=$(sed -n 's/^project(aether VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)
-          echo "CMake project version: $version"
+          version=$(cat VERSION)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "VERSION must contain MAJOR.MINOR.PATCH, got: $version" >&2
+            exit 1
+          fi
+          echo "VERSION: $version"
           echo "Release tag: $RELEASE_TAG"
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Release tag must look like vMAJOR.MINOR.PATCH[-PRERELEASE]" >&2
             exit 1
           fi
           if [[ "$RELEASE_TAG" != "v$version" && "$RELEASE_TAG" != "v$version-"* ]]; then
-            echo "Tag $RELEASE_TAG does not match CMake project version $version" >&2
+            echo "Tag $RELEASE_TAG does not match VERSION $version" >&2
             exit 1
           fi
+          python3 scripts/release_notes.py --check
 
   build:
     name: Build (${{ matrix.arch }})
     needs: validate
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -89,26 +98,65 @@ jobs:
           version="${version%%-*}"
           mkdir -p "dist/$name/bin" "dist/$name/share"
           install -m755 result/bin/aether "dist/$name/bin/aether"
-          cp -r result/share/applications "dist/$name/share/"
-          cp -r result/share/icons "dist/$name/share/"
+          install -Dm644 result/share/applications/aether.desktop \
+            "dist/$name/share/applications/aether.desktop"
+          install -Dm644 result/share/icons/hicolor/scalable/apps/aether.svg \
+            "dist/$name/share/icons/hicolor/scalable/apps/aether.svg"
           install -m644 README.md LICENSE "dist/$name/"
-          # The tarball must be a self-contained static executable that reports
-          # the version from the tag.
           if ldd "dist/$name/bin/aether" >/dev/null 2>&1; then
             echo "release binary is dynamically linked" >&2
             exit 1
           fi
           got="$("./dist/$name/bin/aether" --version)"
           test "$got" = "aether $version"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          tar -C dist --sort=name --mtime=@0 --owner=0 --group=0 \
+            --numeric-owner -cf - "$name" | gzip -n > "dist/$name.tar.gz"
           rm -rf "dist/$name"
           tar -tzf "dist/$name.tar.gz"
+
+      - name: Smoke test in a clean container
+        run: |
+          set -euo pipefail
+          name="aether-${RELEASE_TAG}-linux-${{ matrix.arch }}"
+          docker run --rm --network none -v "$PWD/dist:/dist:ro" ubuntu:24.04 \
+            bash -c "tar -xzf /dist/$name.tar.gz -C /tmp && /tmp/$name/bin/aether --version"
+
+      - name: Generate SBOM
+        run: |
+          set -euo pipefail
+          name="aether-${RELEASE_TAG}-linux-${{ matrix.arch }}"
+          workspace="$PWD"
+          tool=$(mktemp -d)
+          (
+            cd "$tool"
+            nix shell --inputs-from "$workspace" nixpkgs#sbomnix --command \
+              sbomnix "$workspace#static" --buildtime \
+              --cdx "$workspace/dist/$name.cdx.json"
+          )
+          rm -rf "$tool"
+          python3 - "$workspace/dist/$name.cdx.json" "${RELEASE_TAG#v}" <<'EOF'
+          import json, sys
+          sbom = json.load(open(sys.argv[1]))
+          expected = sys.argv[2].split("-", 1)[0]
+          meta = sbom.get("metadata", {}).get("component", {})
+          if meta.get("name") != "aether" or str(meta.get("version")) != expected:
+              sys.exit(f"unexpected SBOM subject: {meta}")
+          EOF
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.cdx.json
 
       - name: Upload package
         uses: actions/upload-artifact@v6
         with:
           name: release-files-${{ matrix.arch }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.cdx.json
           if-no-files-found: error
           retention-days: 7
 
@@ -117,10 +165,16 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: release
     permissions:
       contents: write
 
     steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
       - name: Download packages
         uses: actions/download-artifact@v5
         with:
@@ -128,22 +182,25 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Generate checksums
+      - name: Generate checksums and release notes
         run: |
           set -euo pipefail
           cd dist
-          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum *.tar.gz *.cdx.json > SHA256SUMS
           cat SHA256SUMS
+          cd ..
+          python3 scripts/release_notes.py dist
 
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ env.RELEASE_TAG }}
+          body_path: dist/release-body.md
           prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
-          generate_release_notes: true
           overwrite_files: true
           fail_on_unmatched_files: true
           files: |
             dist/*.tar.gz
+            dist/*.cdx.json
             dist/SHA256SUMS
