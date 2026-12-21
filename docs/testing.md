@@ -114,6 +114,11 @@ The library under test is compiled with `-fsanitize=fuzzer-no-link,address,
 undefined`, so coverage instrumentation, memory-error detection and
 undefined-behavior checks all apply to the decoder code.
 
+CI runs each target for 30 seconds from a copy of the corpus. On failure it
+uploads `build-fuzz/artifacts/` and the fuzzer logs as the `fuzz-artifacts`
+workflow artifact; download it and replay a saved input with
+`./fuzz_decode crash-<hash>` to get the full stack trace.
+
 ## Benchmarking
 
 `aether_bench` (`tests/bench.cpp`) measures the hot paths and is intentionally
