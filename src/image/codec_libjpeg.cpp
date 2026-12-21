@@ -111,12 +111,12 @@ Image decode_jpeg(const uint8_t* data, size_t size, std::string* err) {
         return {};
     }
 
-    while (cinfo.output_scanline < cinfo.output_height) {
+    for (int y = 0; y < h; ++y) {
         JSAMPROW row = bufs->row;
         if (jpeg_read_scanlines(&cinfo, &row, 1) != 1)
             jpeg_error_exit(reinterpret_cast<j_common_ptr>(&cinfo));
-        const size_t y = cinfo.output_scanline - 1;
-        unsigned char* dst = bufs->rgba + y * static_cast<size_t>(w) * 4;
+        unsigned char* dst = bufs->rgba + static_cast<size_t>(y) *
+                                             static_cast<size_t>(w) * 4;
         const unsigned char* src = bufs->row;
         for (int x = 0; x < w; ++x) {
             unsigned char r, g, b;
@@ -227,9 +227,9 @@ std::vector<uint8_t> encode_jpeg(const Image& img, std::string* err) {
     cinfo.comp_info[2].h_samp_factor = 1;
     cinfo.comp_info[2].v_samp_factor = 1;
     jpeg_start_compress(&cinfo, TRUE);
-    while (cinfo.next_scanline < cinfo.image_height) {
-        JSAMPROW row = bufs->rgb + static_cast<size_t>(cinfo.next_scanline) *
-                                          static_cast<size_t>(img.w) * 3;
+    for (int y = 0; y < img.h; ++y) {
+        JSAMPROW row = bufs->rgb + static_cast<size_t>(y) *
+                                      static_cast<size_t>(img.w) * 3;
         if (jpeg_write_scanlines(&cinfo, &row, 1) != 1)
             jpeg_error_exit(reinterpret_cast<j_common_ptr>(&cinfo));
     }

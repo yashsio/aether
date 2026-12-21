@@ -10,6 +10,18 @@ namespace fs = std::filesystem;
 
 namespace aether {
 
+namespace {
+
+// Skip leading zeros in a numeric run while keeping at least one digit.
+size_t first_significant(const std::string& s, size_t pos, size_t end) {
+    const size_t next = s.find_first_not_of('0', pos);
+    if (next == std::string::npos || next >= end)
+        return end - 1;
+    return next;
+}
+
+} // namespace
+
 bool natural_less(const std::string& a, const std::string& b) {
     size_t i = 0, j = 0;
     while (i < a.size() && j < b.size()) {
@@ -22,11 +34,8 @@ bool natural_less(const std::string& a, const std::string& b) {
             while (ej < b.size() && std::isdigit(static_cast<unsigned char>(b[ej])))
                 ++ej;
             // Skip leading zeros, compare length then lexicographically.
-            size_t si = i, sj = j;
-            while (si + 1 < ei && a[si] == '0')
-                ++si;
-            while (sj + 1 < ej && b[sj] == '0')
-                ++sj;
+            const size_t si = first_significant(a, i, ei);
+            const size_t sj = first_significant(b, j, ej);
             const size_t len_i = ei - si, len_j = ej - sj;
             if (len_i != len_j)
                 return len_i < len_j;
