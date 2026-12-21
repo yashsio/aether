@@ -62,8 +62,10 @@ existing tag. It has three stages:
    - creates GitHub build provenance attestations for the tarballs and SBOMs.
 3. **release** runs in the `release` environment, downloads both
    architectures, writes `SHA256SUMS`, renders the release body (changelog,
-   asset table, verification and install commands) and creates the GitHub
-   release. Manual dispatch can update assets on an existing release.
+   asset table, verification and install commands, and a contributors list
+   since the previous stable tag) and creates the GitHub release. Manual
+   dispatch can update assets on an existing release. The checkout uses full
+   history so the contributors list can be computed.
 
 Each tarball is the core static build: built-in codecs plus WebP and the CPU
 renderer only. Nix users get the full-featured package from the flake, and
