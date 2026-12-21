@@ -276,10 +276,10 @@ void Window::handle_toplevel_wm_capabilities(void*, xdg_toplevel*, wl_array*) {}
 
 void Window::handle_surface_enter(void* data, wl_surface*, wl_output* output) {
     auto* self = static_cast<Window*>(data);
-    const bool empty = self->mEnteredOutputs.empty();
     self->mEnteredOutputs.insert(output);
-    if (empty)
-        self->recompute_scale();
+    // Recompute on every enter: moving to a second output with a different
+    // scale must update the buffer scale too.
+    self->recompute_scale();
 }
 
 void Window::handle_surface_leave(void* data, wl_surface*, wl_output* output) {
@@ -293,7 +293,10 @@ void Window::handle_surface_preferred_scale(void* data, wl_surface*, int32_t sca
     scale = std::max(1, scale);
     if (scale != self->mScale) {
         self->mScale = scale;
-        self->mFracScale = static_cast<uint32_t>(scale) * 120;
+        // The fractional-scale event is authoritative once it arrives; the
+        // integer scale is only a fallback.
+        if (!self->mFractional || !self->mHaveFracScale)
+            self->mFracScale = static_cast<uint32_t>(scale) * 120;
         self->mDirty = true;
         if (self->mConfigured && self->mEvents)
             self->mEvents->on_configure(self->mWidth, self->mHeight);
@@ -305,7 +308,10 @@ void Window::handle_surface_preferred_transform(void*, wl_surface*, uint32_t) {}
 void Window::handle_fractional_scale(void* data, wp_fractional_scale_v1*,
                                      uint32_t scale_120ths) {
     auto* self = static_cast<Window*>(data);
-    if (!self->mFractional || scale_120ths == 0 || scale_120ths == self->mFracScale)
+    if (!self->mFractional || scale_120ths == 0)
+        return;
+    self->mHaveFracScale = true;
+    if (scale_120ths == self->mFracScale)
         return;
     self->mFracScale = scale_120ths;
     self->mDirty = true;
@@ -319,7 +325,7 @@ void Window::recompute_scale() {
         scale = std::max(scale, mConn.output_scale(out));
     if (scale != mScale) {
         mScale = scale;
-        if (mFractional)
+        if (!mFractional || !mHaveFracScale)
             mFracScale = static_cast<uint32_t>(scale) * 120;
         mDirty = true;
         if (mConfigured && mEvents)

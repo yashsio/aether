@@ -131,7 +131,19 @@ Image orient_image(const Image& src, int orientation) {
 bool save_image(const std::string& path, const Image& img, std::string* err) {
     namespace fs = std::filesystem;
     const fs::path p(path);
-    std::string ext = p.extension().string();
+    // Follow a symlink so saving updates its target instead of replacing the
+    // link with a regular file.
+    fs::path target = p;
+    std::error_code ec;
+    if (fs::is_symlink(p, ec)) {
+        target = fs::canonical(p, ec);
+        if (ec) {
+            if (err)
+                *err = "cannot resolve " + path + ": " + ec.message();
+            return false;
+        }
+    }
+    std::string ext = target.extension().string();
     if (!ext.empty())
         ext.erase(0, 1); // strip dot
     const Codec* codec = codec_for_extension(ext);
@@ -149,7 +161,7 @@ bool save_image(const std::string& path, const Image& img, std::string* err) {
     mode_t mode = 0;
     bool preserve_mode = false;
     struct stat st {};
-    if (::stat(path.c_str(), &st) == 0) {
+    if (::stat(target.c_str(), &st) == 0) {
         if (!S_ISREG(st.st_mode)) {
             if (err)
                 *err = "cannot replace non-regular file: " + path;
@@ -162,8 +174,8 @@ bool save_image(const std::string& path, const Image& img, std::string* err) {
     // Write to a sibling temp file and atomically rename over the target so a
     // failed encode/write can never truncate or corrupt the user's original.
     static std::atomic<uint64_t> counter{0};
-    const fs::path dir = p.parent_path().empty() ? fs::path(".") : p.parent_path();
-    const std::string tmp_name = p.filename().string() + ".aether-tmp-" +
+    const fs::path dir = target.parent_path().empty() ? fs::path(".") : target.parent_path();
+    const std::string tmp_name = target.filename().string() + ".aether-tmp-" +
                                  std::to_string(static_cast<long long>(::getpid())) + "-" +
                                  std::to_string(counter.fetch_add(1));
     const fs::path tmp = dir / tmp_name;
@@ -210,7 +222,7 @@ bool save_image(const std::string& path, const Image& img, std::string* err) {
     }
     if (::close(fd) != 0)
         return fail("write failed: " + std::string(std::strerror(errno)));
-    if (::rename(tmp.c_str(), path.c_str()) != 0) {
+    if (::rename(tmp.c_str(), target.c_str()) != 0) {
         const int saved = errno;
         ::unlink(tmp.c_str());
         if (err)

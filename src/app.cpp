@@ -331,12 +331,26 @@ void App::rebuild_display() {
 }
 
 bool App::load_file(const std::string& path, bool rebuild_directory) {
-    const std::string abs = absolute_normalized(path);
+    std::string abs = absolute_normalized(path);
     if (rebuild_directory) {
         mFiles = image_files_in(path);
         const auto it = std::find(mFiles.begin(), mFiles.end(), abs);
-        mCurrent = it != mFiles.end() ? static_cast<int>(it - mFiles.begin()) : -1;
+        std::error_code ec;
+        if (it != mFiles.end()) {
+            mCurrent = static_cast<int>(it - mFiles.begin());
+        } else if (fs::is_directory(path, ec) && !mFiles.empty()) {
+            // A directory argument opens its first image.
+            mCurrent = 0;
+            abs = mFiles.front();
+        } else {
+            mCurrent = -1;
+        }
         mRotation = 0;
+        if (mFiles.empty()) {
+            set_status("No images in \"" + path + "\"");
+            mHost.invalidate();
+            return false;
+        }
     }
 
     std::shared_ptr<const LoadedImage> hit;
@@ -706,8 +720,10 @@ void App::save_rotation() {
 void App::on_configure(int, int) {
     if (mFitMode)
         fit_now();
-    else
+    else {
+        clamp_offsets();
         maybe_reraster_svg();
+    }
     mHost.invalidate();
 }
 
@@ -799,7 +815,7 @@ void App::on_key(Key key, unsigned mods) {
         mHost.invalidate();
         break;
     case Key::F:
-        fit_now();
+        toggle_fit();
         break;
     case Key::Zero:
     case Key::One:

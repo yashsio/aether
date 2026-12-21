@@ -118,6 +118,7 @@ private:
     wp_viewport* mViewport = nullptr;
     bool mFractional = false;
     uint32_t mFracScale = 120; // 120ths of a logical pixel
+    bool mHaveFracScale = false; // a wp_fractional_scale value has arrived
     wl_callback* mFrameCallback = nullptr;
     bool mFrameReady = true; // no frame callback outstanding
     int mWakeFd = -1;

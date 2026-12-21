@@ -455,17 +455,7 @@ void draw_line(uint32_t* px, int W, int H, const Font& font, int fpx, int pen_x,
     size_t i = 0;
     int x = pen_x;
     while (i < line.size()) {
-        const unsigned char c = static_cast<unsigned char>(line[i]);
-        size_t len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
-        if (i + len > line.size())
-            len = 1;
-        uint32_t cp = c;
-        if (len > 1) {
-            cp = c & (0x7F >> (len + 1));
-            for (size_t k = 1; k < len; ++k)
-                cp = (cp << 6) | (static_cast<unsigned char>(line[i + k]) & 0x3F);
-        }
-        i += len;
+        const uint32_t cp = utf8_next(line, i);
 
         const Font::Glyph* g = font.glyph(fpx, cp);
         if (!g)
@@ -619,17 +609,7 @@ void draw_line_rgba(Image& img, const Font& font, int fpx, int pen_x, int y,
     size_t i = 0;
     int x = pen_x;
     while (i < line.size()) {
-        const unsigned char c = static_cast<unsigned char>(line[i]);
-        size_t len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
-        if (i + len > line.size())
-            len = 1;
-        uint32_t cp = c;
-        if (len > 1) {
-            cp = c & (0x7F >> (len + 1));
-            for (size_t k = 1; k < len; ++k)
-                cp = (cp << 6) | (static_cast<unsigned char>(line[i + k]) & 0x3F);
-        }
-        i += len;
+        const uint32_t cp = utf8_next(line, i);
 
         const Font::Glyph* g = font.glyph(fpx, cp);
         if (!g)

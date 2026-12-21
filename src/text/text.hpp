@@ -7,6 +7,10 @@
 
 namespace aether {
 
+// Decode one UTF-8 codepoint at `i`, advancing `i`. Invalid or truncated
+// sequences consume one byte and return that byte.
+uint32_t utf8_next(const std::string& s, size_t& i);
+
 // Rasterizes the embedded subsetted UI font on demand, per pixel size.
 // Glyphs are cached as 8-bit coverage bitmaps.
 class Font {

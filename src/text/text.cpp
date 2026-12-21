@@ -21,25 +21,32 @@ namespace aether {
 
 namespace {
 
-// Decode one UTF-8 codepoint at `i`, advance `i`. Returns 0xFFFD on error.
-uint32_t next_cp(const std::string& s, size_t& i) {
+constexpr uint32_t kReplacement = '?';
+
+} // namespace
+
+uint32_t utf8_next(const std::string& s, size_t& i) {
+    if (i >= s.size())
+        return 0;
     const unsigned char c = static_cast<unsigned char>(s[i]);
     size_t len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
-    if (i + len > s.size())
+    if (c >= 0xF8 || i + len > s.size())
         len = 1;
+    for (size_t k = 1; k < len; ++k) {
+        if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) {
+            len = 1;
+            break;
+        }
+    }
     uint32_t cp = c;
     if (len > 1) {
-        cp = c & (0x7F >> (len + 1));
+        cp = c & (0x7F >> len);
         for (size_t k = 1; k < len; ++k)
             cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
     }
     i += len;
     return cp;
 }
-
-constexpr uint32_t kReplacement = '?';
-
-} // namespace
 
 Font::~Font() {
     delete static_cast<stbtt_fontinfo*>(mStbFont);
@@ -128,7 +135,7 @@ int Font::text_width(int px, const std::string& text) const {
     int w = 0;
     size_t i = 0;
     while (i < text.size()) {
-        const uint32_t cp = next_cp(text, i);
+        const uint32_t cp = utf8_next(text, i);
         if (cp == '\n') {
             w = 0;
             continue;
@@ -158,7 +165,7 @@ std::vector<std::string> Font::wrap(int px, const std::string& text, int max_wid
         // Scan ahead without consuming the delimiter.
         while (i < text.size()) {
             size_t j = i;
-            const uint32_t cp = next_cp(text, j);
+            const uint32_t cp = utf8_next(text, j);
             if (cp == '\n' || cp == ' ')
                 break;
             i = j;
@@ -176,7 +183,7 @@ std::vector<std::string> Font::wrap(int px, const std::string& text, int max_wid
                 size_t k = 0;
                 while (k < word.size()) {
                     const size_t start = k;
-                    const uint32_t cp = next_cp(word, k);
+                    const uint32_t cp = utf8_next(word, k);
                     const int a = advance(px, cp);
                     if (chunk_w + a > max_width && !chunk.empty()) {
                         flush();
@@ -202,7 +209,7 @@ std::vector<std::string> Font::wrap(int px, const std::string& text, int max_wid
             continue;
         }
 
-        const uint32_t cp = next_cp(text, i); // consumed the delimiter
+        const uint32_t cp = utf8_next(text, i); // consumed the delimiter
         if (cp == '\n') {
             flush();
         } else if (cp == ' ' && !line.empty()) {
