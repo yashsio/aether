@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -82,7 +83,76 @@ def asset_order(asset: Path) -> tuple[int, str]:
     return len(("x86_64", "aarch64")), asset.name
 
 
-def build_body(tag: str, section: str, assets: list[Path], sboms: list[Path]) -> str:
+NOREPLY = re.compile(r"^(?:\d+\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com$")
+COAUTHOR = re.compile(r"^\s*(.*?)\s*<([^>]+)>\s*$")
+
+
+def contributor_label(name: str, email: str) -> str | None:
+    """Return a display label for a commit author, or None for bots."""
+    name = name.strip()
+    email = email.strip()
+    if name.endswith("[bot]") or "[bot]" in email:
+        return None
+    match = NOREPLY.match(email)
+    if match:
+        return f"@{match.group(1)}"
+    return name or None
+
+
+def git_output(args: list[str]) -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", *args], check=True, capture_output=True, text=True
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return result.stdout
+
+
+def git_contributors(tag: str) -> list[str]:
+    """List authors and co-authors since the previous stable tag."""
+    previous = git_output(
+        [
+            "describe", "--tags", "--abbrev=0", "--match", "v*",
+            "--exclude", "v*-*", f"{tag}^",
+        ]
+    )
+    revision = f"{previous.strip()}..{tag}" if previous else tag
+    log = git_output(
+        [
+            "log",
+            "--format=%x1e%aN%x1f%aE%x1f%(trailers:key=Co-authored-by,valueonly)",
+            revision,
+        ]
+    )
+    if log is None:
+        return []
+
+    labels: set[str] = set()
+    for record in log.split("\x1e"):
+        if not record.strip():
+            continue
+        fields = record.split("\x1f")
+        label = contributor_label(fields[0], fields[1] if len(fields) > 1 else "")
+        if label:
+            labels.add(label)
+        coauthors = fields[2] if len(fields) > 2 else ""
+        for coauthor in coauthors.splitlines():
+            match = COAUTHOR.match(coauthor)
+            if match:
+                label = contributor_label(match.group(1), match.group(2))
+                if label:
+                    labels.add(label)
+    return sorted(labels, key=str.casefold)
+
+
+def build_body(
+    tag: str,
+    section: str,
+    assets: list[Path],
+    sboms: list[Path],
+    contributors: list[str],
+) -> str:
     lines = ["## What's Changed", "", section, "", "## Downloads", ""]
     lines += ["| Platform | Asset |", "| --- | --- |"]
     for asset in assets:
@@ -125,6 +195,15 @@ def build_body(tag: str, section: str, assets: list[Path], sboms: list[Path]) ->
         "asset on ARM systems. Nix users can install the same release with "
         f"`nix run github:{REPO}/{tag}` or `nix profile install github:{REPO}/{tag}`.",
     ]
+    if contributors:
+        lines += [
+            "",
+            "## Contributors",
+            "",
+            "Thanks to everyone who contributed to this release:",
+            "",
+            *(f"- {contributor}" for contributor in contributors),
+        ]
     return "\n".join(lines) + "\n"
 
 
@@ -151,7 +230,7 @@ def main() -> None:
         sys.exit(f"no tarballs found in {dist}")
     sboms = sorted(dist.glob("*.cdx.json"), key=asset_order)
 
-    body = build_body(tag, section, assets, sboms)
+    body = build_body(tag, section, assets, sboms, git_contributors(tag))
     output = dist / "release-body.md"
     output.write_text(body, encoding="utf-8")
     print(body)
