@@ -395,6 +395,11 @@ bool App::load_files(const std::vector<std::string>& paths) {
     return load_file(mFiles.front(), false);
 }
 
+void App::show_help_overlay() {
+    mShowHelp = true;
+    mHost.invalidate();
+}
+
 void App::install_loaded(const std::shared_ptr<const LoadedImage>& loaded) {
     if (!loaded)
         return;
@@ -895,7 +900,8 @@ std::string App::help_text() {
     t += "  Ctrl+L: Rotate left (90\u00b0)\n";
     t += "  Ctrl+S: Save rotation to disk\n";
     t += "  ? / /: Toggle this help\n";
-    t += "  Esc: Close / hide help";
+    t += "  Esc: Close / hide help\n";
+    t += "  Drop files: Open image";
     return t;
 }
 

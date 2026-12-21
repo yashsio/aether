@@ -5,6 +5,7 @@ aether [options] <image> [image...]
 
 -h, --help     show help and exit
 -V, --version  print version and exit
+-w, --window   open a window even without images
 --             stop option parsing
 ```
 
@@ -12,6 +13,9 @@ With one image, Aether opens it inside its containing folder so the arrow keys
 navigate the other images there (natural sort, wrapping). With several paths
 they form the navigation list directly. Files can also be dropped onto a
 running window.
+
+`--window` (used by the desktop entry) opens the viewer with no image and
+shows the help overlay; drop an image onto the window to load it.
 
 ## Keybinds
 

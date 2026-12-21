@@ -7,7 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- `-w`/`--window` opens a window without images (the desktop entry uses it),
+  showing the help overlay and accepting drag and drop.
 
 ## [1.0.0-rc.1] - 2026-12-21
 
