@@ -89,7 +89,7 @@ cmake -B build-asan -DCMAKE_BUILD_TYPE=Debug \
 `nix develop` provides the full toolchain and every optional codec library
 (libpng, libjpeg-turbo, libtiff, libheif, libjxl, librsvg, cairo, libraw,
 libnsgif, libwebp, lcms2), plus libglvnd/mesa for the GPU backend and
-clang-tidy, valgrind and gdb for analysis.
+clang (for the fuzz targets), clang-tidy, valgrind and gdb for analysis.
 
 The flake is also the install source (`x86_64-linux` and `aarch64-linux`):
 

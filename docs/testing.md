@@ -93,7 +93,8 @@ Two libFuzzer targets cover the decode paths:
 - `fuzz_animation` - the streaming animation decoders (in-house GIF/APNG,
   optional WebP), including `restart()`.
 
-They are only built with `-DAETHER_FUZZ=ON` and Clang:
+They are only built with `-DAETHER_FUZZ=ON` and Clang (provided by the Nix
+dev shell):
 
 ```sh
 CC=clang CXX=clang++ cmake -B build-fuzz -DAETHER_FUZZ=ON -DCMAKE_BUILD_TYPE=Debug
