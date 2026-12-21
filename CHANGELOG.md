@@ -16,6 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Release notes list the contributors (commit authors and co-authors) since
   the previous stable tag.
+- Rotation saves are documented as atomic rather than lossless: JPEG is
+  re-encoded at high quality, while PNG, WebP, TIFF, BMP and TGA are written
+  without loss.
+
+### Fixed
+
+- APNG frames are validated against a fixed canvas with overflow-safe
+  rectangles, preventing out-of-bounds writes from crafted files.
+- `Ctrl+S` no longer replaces animated images or multi-page TIFFs with a
+  single rotated frame; it writes `<name>.rotated.png` and keeps the
+  original.
 
 ## [1.0.0-rc.1] - 2026-12-21
 

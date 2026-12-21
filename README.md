@@ -16,8 +16,8 @@ at configure time.
   box; optional TIFF, HEIF/AVIF, JPEG XL, WebP and camera RAW, plus preferred
   libpng/libjpeg-turbo/librsvg backends when installed.
 - **Animations**: animated GIF, APNG and WebP stream frame by frame.
-- **Viewing**: fit/1:1, zoom, pan, drag and drop, rotate with lossless atomic
-  save, pinch-to-zoom, metadata and help overlays, folder navigation.
+- **Viewing**: fit/1:1, zoom, pan, drag and drop, rotate with atomic save,
+  pinch-to-zoom, metadata and help overlays, folder navigation.
 - **HiDPI**: integer and fractional (`wp_fractional_scale_v1`) scaling.
 - **Safety**: file, dimension, frame and pixel limits; EXIF orientation;
   recoverable trash deletes; bounded LRU cache.

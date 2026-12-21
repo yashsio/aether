@@ -55,9 +55,12 @@ saved rotations or decode failures for a few seconds.
 Rotation is a presentation transform: the decoded image and its mip levels are
 never rewritten when you rotate. `Ctrl+S` bakes the rotation in and writes it
 back through the codec for the file extension using a temporary file plus an
-atomic rename, preserving the original file mode. Because SVG is vector and
-has no encoder, saving a rotated SVG writes `<name>.rotated.png` next to it and
-leaves the original untouched.
+atomic rename, preserving the original file mode. PNG, WebP, TIFF, BMP and TGA
+are written losslessly; JPEG is re-encoded at high quality, so a rotated JPEG
+is not bit-identical. Animated images and multi-page TIFFs are never
+overwritten: the rotated raster is written to `<name>.rotated.png` next to the
+original. Because SVG is vector and has no encoder, saving a rotated SVG does
+the same and leaves the original untouched.
 
 ## SVG
 
