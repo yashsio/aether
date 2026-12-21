@@ -33,7 +33,9 @@ entries should describe user-visible changes, not commit messages.
 - For a pre-release, keep `VERSION` at the base version (for example `1.0.0`)
   and give the changelog section the suffixed version (`1.0.0-rc.1`). After
   testing, rename that section to the final version and release date and tag
-  the tested commit as `v1.0.0`.
+  the tested commit as `v1.0.0`. CI's version check accepts a prerelease
+  section for `VERSION` (`--allow-prerelease`), while the release workflow
+  still requires the section for the tag being published.
 - The release body is generated from the version's changelog section by
   `scripts/release_notes.py`; CI runs the same script in `--check` mode so a
   missing section fails before a tag is pushed.
