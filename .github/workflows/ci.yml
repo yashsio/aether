@@ -140,7 +140,10 @@ jobs:
             echo "CMakeLists.txt hardcodes a version; read it from VERSION" >&2
             exit 1
           fi
-          RELEASE_TAG="v$version" python3 scripts/release_notes.py --check
+          # While a release candidate is being prepared the changelog
+          # section carries the prerelease suffix (for example 1.0.0-rc.1)
+          # even though VERSION stays at the base version.
+          RELEASE_TAG="v$version" python3 scripts/release_notes.py --check --allow-prerelease
 
   flake:
     name: Flake outputs

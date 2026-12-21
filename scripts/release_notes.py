@@ -4,10 +4,14 @@
 Usage:
     RELEASE_TAG=v1.0.0 python3 scripts/release_notes.py dist
     RELEASE_TAG=v1.0.0 python3 scripts/release_notes.py --check
+    RELEASE_TAG=v1.0.0 python3 scripts/release_notes.py --check --allow-prerelease
 
 The changelog section for the tag's version (or its base version for
 prereleases such as v1.0.0-beta.1) is embedded in the release body together
-with download, verification and installation instructions.
+with download, verification and installation instructions. With
+--allow-prerelease a version without its own section also accepts a
+prerelease section such as [1.0.0-rc.1]; CI uses this while a release
+candidate is being prepared.
 """
 
 from __future__ import annotations
@@ -47,9 +51,16 @@ def changelog_section(text: str, version: str) -> str | None:
     return None
 
 
-def find_section(text: str, version: str) -> str | None:
+def find_section(text: str, version: str, *, allow_prerelease: bool = False) -> str | None:
     base = version.split("-", 1)[0]
-    for candidate in dict.fromkeys([version, base]):
+    candidates = [version, base]
+    if allow_prerelease:
+        prefix = f"{base}-"
+        for line in text.splitlines():
+            match = HEADING.match(line)
+            if match and match.group(1).startswith(prefix):
+                candidates.append(match.group(1))
+    for candidate in dict.fromkeys(candidates):
         section = changelog_section(text, candidate)
         if section:
             return section
@@ -118,14 +129,16 @@ def build_body(tag: str, section: str, assets: list[Path], sboms: list[Path]) ->
 
 
 def main() -> None:
-    args = [arg for arg in sys.argv[1:] if arg != "--check"]
-    check_only = "--check" in sys.argv[1:]
+    flags = {arg for arg in sys.argv[1:] if arg.startswith("--")}
+    args = [arg for arg in sys.argv[1:] if not arg.startswith("--")]
+    check_only = "--check" in flags
+    allow_prerelease = "--allow-prerelease" in flags
     dist = Path(args[0] if args else "dist")
     tag = release_tag()
     version = tag[1:] if tag.startswith("v") else tag
 
     text = Path("CHANGELOG.md").read_text(encoding="utf-8")
-    section = find_section(text, version)
+    section = find_section(text, version, allow_prerelease=allow_prerelease)
     if section is None:
         sys.exit(f"CHANGELOG.md has no section for {version}")
 
