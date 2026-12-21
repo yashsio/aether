@@ -666,9 +666,15 @@ void App::save_rotation() {
     Image rotated = rotate_quarters(original, mRotation / 90);
 
     // SVG is vector and has no encoder; never overwrite it with raster bytes.
-    // Save the rotated raster next to it (photo.svg -> photo.rotated.png).
+    // Animated images and multi-page TIFFs would lose every frame but the
+    // first, so save a rotated PNG next to them instead of replacing them.
     const fs::path source(path);
-    if (lowercase_extension(source) == "svg") {
+    const std::string ext = lowercase_extension(source);
+    bool preserve_original = mLoaded && mLoaded->animated();
+    if (!preserve_original && (ext == "tif" || ext == "tiff") &&
+        tiff_page_count(bytes.data(), bytes.size()) > 1)
+        preserve_original = true;
+    if (ext == "svg" || preserve_original) {
         const fs::path sibling =
             source.parent_path() / (source.stem().string() + ".rotated.png");
         if (save_image(sibling.string(), rotated, &err))

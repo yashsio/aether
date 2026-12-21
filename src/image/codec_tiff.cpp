@@ -254,6 +254,20 @@ std::vector<uint8_t> encode_tiff(const Image& img, std::string* err) {
 
 } // namespace
 
+int tiff_page_count(const uint8_t* data, size_t size) {
+    if (!tiff_signature(data, size))
+        return 1;
+    TiffReader reader{data, size, 0};
+    TIFF* tif = TIFFClientOpen("aether-memory", "rm", &reader, read_proc,
+                               null_write_proc, seek_proc, close_proc, size_proc,
+                               map_proc, unmap_proc);
+    if (!tif)
+        return 1;
+    const int pages = static_cast<int>(TIFFNumberOfDirectories(tif));
+    TIFFClose(tif);
+    return pages > 1 ? pages : 1;
+}
+
 void register_tiff_codec(std::vector<Codec>& v) {
     v.push_back({"tiff", {"tif", "tiff"}, decode_tiff, encode_tiff, nullptr});
 }

@@ -349,6 +349,10 @@ const std::vector<std::string>& browse_extensions() {
     return exts;
 }
 
+#ifndef AETHER_TIFF
+int tiff_page_count(const uint8_t*, size_t) { return 1; }
+#endif
+
 bool read_file(const std::string& path, std::vector<uint8_t>* out, std::string* err,
                size_t max_bytes) {
     namespace fs = std::filesystem;
