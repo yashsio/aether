@@ -111,6 +111,7 @@ Image decode_jpeg(const uint8_t* data, size_t size, std::string* err) {
         return {};
     }
 
+    // NOLINTNEXTLINE(bugprone-infinite-loop): libjpeg advances output_scanline via cinfo
     while (cinfo.output_scanline < cinfo.output_height) {
         JSAMPROW row = bufs->row;
         if (jpeg_read_scanlines(&cinfo, &row, 1) != 1)
@@ -227,6 +228,7 @@ std::vector<uint8_t> encode_jpeg(const Image& img, std::string* err) {
     cinfo.comp_info[2].h_samp_factor = 1;
     cinfo.comp_info[2].v_samp_factor = 1;
     jpeg_start_compress(&cinfo, TRUE);
+    // NOLINTNEXTLINE(bugprone-infinite-loop): libjpeg advances next_scanline via cinfo
     while (cinfo.next_scanline < cinfo.image_height) {
         JSAMPROW row = bufs->rgb + static_cast<size_t>(cinfo.next_scanline) *
                                           static_cast<size_t>(img.w) * 3;
