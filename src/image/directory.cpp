@@ -56,7 +56,8 @@ std::vector<std::string> image_files_in(const std::string& path) {
 
     std::vector<std::string> files;
     std::error_code ec;
-    const fs::path dir = current.parent_path();
+    const bool is_dir = fs::is_directory(current, ec);
+    const fs::path dir = is_dir ? current : current.parent_path();
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (!entry.is_regular_file(ec))
             continue;
@@ -69,9 +70,14 @@ std::vector<std::string> image_files_in(const std::string& path) {
             files.push_back(entry.path().lexically_normal().string());
     }
 
-    const std::string cur = current.string();
-    if (std::find(files.begin(), files.end(), cur) == files.end())
-        files.push_back(cur);
+    // A file argument is kept in the list even when its extension is unknown,
+    // so the viewer can report why it failed. A directory argument is not an
+    // image itself.
+    if (!is_dir) {
+        const std::string cur = current.string();
+        if (std::find(files.begin(), files.end(), cur) == files.end())
+            files.push_back(cur);
+    }
 
     std::sort(files.begin(), files.end(), natural_less);
     return files;

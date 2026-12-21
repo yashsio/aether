@@ -65,6 +65,26 @@ bool pixels_equal(const Image& a, const Image& b) {
     return a.w == b.w && a.h == b.h && a.px == b.px;
 }
 
+void test_utf8_decode() {
+    using aether::utf8_next;
+    size_t i = 0;
+    CHECK(utf8_next(std::string("\xD0\x96"), i) == 0x416); // Ж
+    CHECK(i == 2);
+    const std::string cjk = "\xE4\xB8\xAD"; // 中
+    i = 0;
+    CHECK(utf8_next(cjk, i) == 0x4E2D);
+    CHECK(i == cjk.size());
+    const std::string emoji = "\xF0\x9F\x98\x80"; // 😀
+    i = 0;
+    CHECK(utf8_next(emoji, i) == 0x1F600);
+    const std::string truncated = "\xD0";
+    i = 0;
+    CHECK(utf8_next(truncated, i) == 0xD0);
+    CHECK(i == 1);
+    i = 0;
+    CHECK(utf8_next(std::string("A"), i) == 'A');
+}
+
 void test_natural_less() {
     using aether::natural_less;
     CHECK(natural_less("img2.png", "img10.png"));
@@ -1691,6 +1711,7 @@ void test_render_is_opaque() {
 } // namespace
 
 int main() {
+    test_utf8_decode();
     test_natural_less();
     test_rotate_quarters();
     test_build_mips();

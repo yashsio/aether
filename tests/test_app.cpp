@@ -400,6 +400,93 @@ void test_save_rotation_preserves_animation() {
     std::remove(sibling.c_str());
 }
 
+void test_f_key_toggles_fit() {
+    FakeHost host;
+    App app(host);
+    const std::string path = make_png("aether_app_fkey.png", solid(40, 20, 1, 2, 3));
+    CHECK(app.load_file(path));
+    CHECK(wait_idle(app, host));
+    CHECK(app.fit_mode());
+    app.on_key(Key::F, 0);
+    CHECK(!app.fit_mode());
+    CHECK(app.scale() == 1.0);
+    app.on_key(Key::F, 0);
+    CHECK(app.fit_mode());
+    std::remove(path.c_str());
+}
+
+void test_resize_clamps_offsets() {
+    FakeHost host;
+    App app(host);
+    const std::string path = make_png("aether_app_resize.png", solid(40, 20, 1, 2, 3));
+    CHECK(app.load_file(path));
+    CHECK(wait_idle(app, host));
+    for (int i = 0; i < 4; ++i)
+        app.on_key(Key::ZoomIn, 0);
+    CHECK(!app.fit_mode());
+
+    host.mWidth = 4000;
+    host.mHeight = 700;
+    app.on_configure(host.mWidth, host.mHeight);
+    const double sw = 40 * app.scale();
+    const double sh = 20 * app.scale();
+    const double lo_x = std::min(0.0, host.mWidth - sw);
+    const double hi_x = std::max(0.0, host.mWidth - sw);
+    const double lo_y = std::min(0.0, host.mHeight - sh);
+    const double hi_y = std::max(0.0, host.mHeight - sh);
+    CHECK(app.offset_x() >= lo_x - 1e-9 && app.offset_x() <= hi_x + 1e-9);
+    CHECK(app.offset_y() >= lo_y - 1e-9 && app.offset_y() <= hi_y + 1e-9);
+    std::remove(path.c_str());
+}
+
+void test_directory_argument() {
+    namespace fs = std::filesystem;
+    fs::create_directories("aether_dir_arg");
+    const std::string path = make_png("aether_dir_arg/only.png", solid(2, 2, 9, 8, 7));
+    FakeHost host;
+    App app(host);
+    CHECK(app.load_file("aether_dir_arg"));
+    CHECK(wait_idle(app, host));
+    CHECK(app.files().size() == 1);
+    CHECK(app.files()[0].find("only.png") != std::string::npos);
+
+    fs::create_directories("aether_empty_dir");
+    CHECK(!app.load_file("aether_empty_dir"));
+
+    std::remove(path.c_str());
+    fs::remove_all("aether_dir_arg");
+    fs::remove_all("aether_empty_dir");
+}
+
+void test_save_rotation_symlink() {
+    namespace fs = std::filesystem;
+    const std::string target = make_png("aether_app_link_target.png", solid(2, 1, 4, 5, 6));
+    const std::string link = "aether_app_link.png";
+    std::error_code ec;
+    fs::remove(link, ec);
+    fs::create_symlink(target, link, ec);
+    CHECK(!ec);
+
+    FakeHost host;
+    App app(host);
+    CHECK(app.load_file(link));
+    CHECK(wait_idle(app, host));
+    app.on_key(Key::R, MOD_CTRL);
+    app.on_key(Key::S, MOD_CTRL);
+
+    CHECK(fs::is_symlink(link));
+    std::vector<uint8_t> bytes;
+    std::string err;
+    CHECK(read_file(target, &bytes, &err));
+    Image img;
+    CHECK(decode_image(bytes.data(), bytes.size(), &img, &err));
+    CHECK(img.w == 1 && img.h == 2);
+
+    fs::remove(link, ec);
+    std::remove(target.c_str());
+}
+
+
 void test_cached_reload_and_prefix() {
     FakeHost host;
     App app(host);
@@ -443,6 +530,10 @@ int main() {
     test_streaming_animation_in_app();
     test_rotation_keys();
     test_save_rotation_preserves_animation();
+    test_f_key_toggles_fit();
+    test_resize_clamps_offsets();
+    test_directory_argument();
+    test_save_rotation_symlink();
     test_cached_reload_and_prefix();
 
     std::filesystem::current_path(old_cwd, ec);
