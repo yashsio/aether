@@ -9,10 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Nothing yet.
 
-## [1.0.0] - 2026-12-21
+## [1.0.0-rc.1] - 2026-12-21
 
-First stable release. Aether is a minimal, hermetic Wayland-native image
-viewer with a CPU `wl_shm` renderer and an optional EGL/GLES2 backend.
+First release candidate for 1.0.0. Aether is a minimal, hermetic Wayland-native
+image viewer with a CPU `wl_shm` renderer and an optional EGL/GLES2 backend.
 
 ### Added
 
@@ -75,5 +75,5 @@ viewer with a CPU `wl_shm` renderer and an optional EGL/GLES2 backend.
 - Decoder inputs are bounded before allocation, and the decode paths are
   exercised by sanitizers, static analysis, valgrind and libFuzzer.
 
-[Unreleased]: https://github.com/yashsio/aether/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/yashsio/aether/releases/tag/v1.0.0
+[Unreleased]: https://github.com/yashsio/aether/compare/v1.0.0-rc.1...HEAD
+[1.0.0-rc.1]: https://github.com/yashsio/aether/releases/tag/v1.0.0-rc.1

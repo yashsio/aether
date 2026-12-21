@@ -30,6 +30,10 @@ entries should describe user-visible changes, not commit messages.
 - For a release, rename `Unreleased` to the new version with its date, add a
   fresh empty `Unreleased` section, and update the comparison links at the
   bottom of the file.
+- For a pre-release, keep `VERSION` at the base version (for example `1.0.0`)
+  and give the changelog section the suffixed version (`1.0.0-rc.1`). After
+  testing, rename that section to the final version and release date and tag
+  the tested commit as `v1.0.0`.
 - The release body is generated from the version's changelog section by
   `scripts/release_notes.py`; CI runs the same script in `--check` mode so a
   missing section fails before a tag is pushed.
