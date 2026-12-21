@@ -127,6 +127,28 @@ Without a module, `inputs.aether.packages.${pkgs.system}.default` can be added
 to `environment.systemPackages` or `home.packages`, or the overlay
 (`nixpkgs.overlays = [ inputs.aether.overlays.default ];`) provides `pkgs.aether`.
 
+`packages.<system>.default` links dynamically against the Nix store libraries
+and enables every optional codec and the EGL/GLES2 backend by default. Both
+switches are `callPackage` arguments and can be overridden:
+
+```nix
+# CPU renderer only (optional codecs still enabled)
+inputs.aether.packages.${pkgs.system}.default.override { withGL = false; }
+
+# Core build: built-in codecs + WebP, no optional system codecs, CPU only
+inputs.aether.packages.${pkgs.system}.default.override {
+  withGL = false;
+  withCodecs = false;
+}
+```
+
+`packages.<system>.static` is that core configuration built with
+`pkgs.pkgsStatic` (musl), producing a self-contained executable with no
+runtime library dependencies. It is what the release tarballs ship, and Nix
+users can install it directly too. Setting `withCodecs = false` or
+`withGL = false` on `default` still links dynamically against glibc and the
+Nix store; only `packages.<system>.static` is built statically.
+
 ## WebP without a system copy
 
 WebP is the only format with no built-in fallback. `AETHER_WEBP_FETCH=ON`

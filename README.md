@@ -86,6 +86,11 @@ environment.systemPackages = [ inputs.aether.packages.${pkgs.system}.default ];
 
 `nix run github:yashsio/aether -- image.png` runs it without installing.
 
+The default package enables all optional codecs and the GPU backend. Override
+`withGL` / `withCodecs` on the package to trim it, e.g.
+`inputs.aether.packages.${pkgs.system}.default.override { withGL = false; withCodecs = false; }`;
+see [Building](docs/build.md) for details.
+
 Prebuilt static binaries (x86_64 and aarch64, core codecs plus WebP) are
 attached to [releases](https://github.com/yashsio/aether/releases) as tarballs
 with a `SHA256SUMS` file.
