@@ -136,6 +136,28 @@ jobs:
             done
           '
 
+  version:
+    name: Version consistency
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Check VERSION and CHANGELOG
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "VERSION must contain MAJOR.MINOR.PATCH, got: $version" >&2
+            exit 1
+          fi
+          if grep -qE 'project\(aether VERSION [0-9]' CMakeLists.txt; then
+            echo "CMakeLists.txt hardcodes a version; read it from VERSION" >&2
+            exit 1
+          fi
+          RELEASE_TAG="v$version" python3 scripts/release_notes.py --check
+
   flake:
     name: Flake outputs
     runs-on: ubuntu-latest
@@ -157,6 +179,10 @@ jobs:
 
       - name: Evaluate outputs and build the package
         run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          test "$(nix eval --raw .#default.version)" = "$version"
+          test "$(nix eval --raw .#static.version)" = "$version"
           nix flake check --no-build
           nix build .#default --no-link
           nix build .#aether --no-link

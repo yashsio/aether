@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Generate the GitHub release body from CHANGELOG.md and the built assets.
+
+Usage:
+    RELEASE_TAG=v1.0.0 python3 scripts/release_notes.py dist
+    RELEASE_TAG=v1.0.0 python3 scripts/release_notes.py --check
+
+The changelog section for the tag's version (or its base version for
+prereleases such as v1.0.0-beta.1) is embedded in the release body together
+with download, verification and installation instructions.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+
+REPO = "yashsio/aether"
+HEADING = re.compile(r"^## \[([^\]]+)\]")
+LINK_REF = re.compile(r"^\[[^\]]+\]:\s")
+
+
+def release_tag() -> str:
+    tag = os.environ.get("RELEASE_TAG", "").strip()
+    if not tag:
+        sys.exit("RELEASE_TAG is not set")
+    return tag
+
+
+def changelog_section(text: str, version: str) -> str | None:
+    lines = text.splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        match = HEADING.match(line)
+        if start is None:
+            if match and match.group(1) == version:
+                start = index + 1
+            continue
+        if match:
+            return "\n".join(lines[start:index]).strip("\n")
+        if LINK_REF.match(line):
+            return "\n".join(lines[start:index]).strip("\n")
+    if start is not None:
+        return "\n".join(lines[start:]).strip("\n")
+    return None
+
+
+def find_section(text: str, version: str) -> str | None:
+    base = version.split("-", 1)[0]
+    for candidate in dict.fromkeys([version, base]):
+        section = changelog_section(text, candidate)
+        if section:
+            return section
+    return None
+
+
+def platform_for(asset: Path) -> str:
+    if "x86_64" in asset.name:
+        return "Linux x86_64"
+    if "aarch64" in asset.name:
+        return "Linux aarch64"
+    return "Linux"
+
+
+def asset_order(asset: Path) -> tuple[int, str]:
+    for index, arch in enumerate(("x86_64", "aarch64")):
+        if arch in asset.name:
+            return index, asset.name
+    return len(("x86_64", "aarch64")), asset.name
+
+
+def build_body(tag: str, section: str, assets: list[Path], sboms: list[Path]) -> str:
+    lines = ["## What's Changed", "", section, "", "## Downloads", ""]
+    lines += ["| Platform | Asset |", "| --- | --- |"]
+    for asset in assets:
+        lines.append(f"| {platform_for(asset)} | `{asset.name}` |")
+    lines.append("")
+
+    if sboms:
+        lines += ["### Software bill of materials", ""]
+        for sbom in sboms:
+            lines.append(f"- `{sbom.name}` (CycloneDX, build-time dependencies)")
+        lines.append("")
+
+    first = assets[0].name
+    directory = first.removesuffix(".tar.gz")
+    patterns = "aether-*.tar.gz aether-*.cdx.json" if sboms else "aether-*.tar.gz"
+    lines += [
+        "## Verify",
+        "",
+        "Download `SHA256SUMS` and the assets you need, then verify them with",
+        "the GitHub CLI (`gh attestation verify` checks the signed build",
+        "provenance issued by this workflow):",
+        "",
+        "```sh",
+        "sha256sum -c --ignore-missing SHA256SUMS",
+        f"for f in {patterns}; do",
+        f"  gh attestation verify \"$f\" --repo {REPO}",
+        "done",
+        "```",
+        "",
+        "## Install",
+        "",
+        "```sh",
+        f"tar -xzf {first}",
+        f"install -Dm755 {directory}/bin/aether ~/.local/bin/aether",
+        f"install -Dm644 {directory}/share/applications/aether.desktop ~/.local/share/applications/aether.desktop",
+        f"install -Dm644 {directory}/share/icons/hicolor/scalable/apps/aether.svg ~/.local/share/icons/hicolor/scalable/apps/aether.svg",
+        "```",
+        "",
+        f"The tarball is a static binary; replace `{first}` with the aarch64 "
+        "asset on ARM systems. Nix users can install the same release with "
+        f"`nix run github:{REPO}/{tag}` or `nix profile install github:{REPO}/{tag}`.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    args = [arg for arg in sys.argv[1:] if arg != "--check"]
+    check_only = "--check" in sys.argv[1:]
+    dist = Path(args[0] if args else "dist")
+    tag = release_tag()
+    version = tag[1:] if tag.startswith("v") else tag
+
+    text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+    section = find_section(text, version)
+    if section is None:
+        sys.exit(f"CHANGELOG.md has no section for {version}")
+
+    if check_only:
+        print(f"CHANGELOG.md has release notes for {version}")
+        return
+
+    assets = sorted(dist.glob("*.tar.gz"), key=asset_order)
+    if not assets:
+        sys.exit(f"no tarballs found in {dist}")
+    sboms = sorted(dist.glob("*.cdx.json"), key=asset_order)
+
+    body = build_body(tag, section, assets, sboms)
+    output = dist / "release-body.md"
+    output.write_text(body, encoding="utf-8")
+    print(body)
+
+
+if __name__ == "__main__":
+    main()

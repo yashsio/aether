@@ -2,6 +2,7 @@ build*/
 dist/
 result*
 .direnv/
+__pycache__/
 
 # Local packaging helpers (NixOS/Arch), not tracked.
 packaging/

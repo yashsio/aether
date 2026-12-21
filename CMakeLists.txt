@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
-project(aether VERSION 1.0.0 LANGUAGES C CXX)
+
+# The version lives in the top-level VERSION file so CMake, the Nix package
+# and the release workflow all read the same value.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" AETHER_VERSION)
+string(STRIP "${AETHER_VERSION}" AETHER_VERSION)
+project(aether VERSION ${AETHER_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

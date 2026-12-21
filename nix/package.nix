@@ -1,5 +1,5 @@
-# Aether package expression. Version follows the CMake project version in
-# CMakeLists.txt; keep them in sync.
+# Aether package expression. The version is read from the top-level VERSION
+# file, shared with CMake and the release workflow.
 { lib
 , stdenv
 , cmake
@@ -28,7 +28,7 @@
 
 stdenv.mkDerivation {
   pname = "aether";
-  version = "1.0.0";
+  version = builtins.head (lib.strings.splitString "\n" (builtins.readFile ../VERSION));
 
   src = ../.;
 
