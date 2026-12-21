@@ -19,6 +19,14 @@ uint32_t be32(const uint8_t* p) {
            (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
 }
 
+// Frame rectangles come from the file as uint32_t and are converted to int.
+// Compare with subtraction so x + w / y + h cannot overflow, and require the
+// rectangle to be non-empty and inside the canvas.
+bool frame_fits(int x, int y, int w, int h, int canvas_w, int canvas_h) {
+    return w > 0 && h > 0 && x >= 0 && y >= 0 && w <= canvas_w && h <= canvas_h &&
+           x <= canvas_w - w && y <= canvas_h - h;
+}
+
 uint16_t be16(const uint8_t* p) {
     return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
 }
@@ -320,6 +328,14 @@ std::unique_ptr<AnimationSource> open_apng_animation_source(const uint8_t* data,
             p += 12 + static_cast<size_t>(len);
 
             if (std::memcmp(type, "IHDR", 4) == 0) {
+                // IHDR is unique and must precede every frame. A second one
+                // could change the canvas after frame rectangles were
+                // validated against the first.
+                if (have_ihdr) {
+                    if (err)
+                        *err = "APNG has more than one IHDR";
+                    return nullptr;
+                }
                 if (len != 13)
                     return nullptr;
                 cw = static_cast<int>(be32(body));
@@ -359,8 +375,8 @@ std::unique_ptr<AnimationSource> open_apng_animation_source(const uint8_t* data,
                 f.delay_den = be16(body + 22);
                 f.dispose = body[24];
                 f.blend = body[25];
-                if (f.w <= 0 || f.h <= 0 || f.x < 0 || f.y < 0 || f.x + f.w > cw ||
-                    f.y + f.h > ch || f.dispose > 2 || f.blend > 1) {
+                if (!frame_fits(f.x, f.y, f.w, f.h, cw, ch) || f.dispose > 2 ||
+                    f.blend > 1) {
                     if (err)
                         *err = "invalid APNG frame rectangle";
                     return nullptr;
@@ -396,6 +412,14 @@ std::unique_ptr<AnimationSource> open_apng_animation_source(const uint8_t* data,
             if (err)
                 *err = "APNG frame count does not match acTL";
             return nullptr;
+        }
+        // Defense in depth: re-check every frame against the final canvas.
+        for (const ApngFrameMeta& f : frames) {
+            if (!frame_fits(f.x, f.y, f.w, f.h, cw, ch)) {
+                if (err)
+                    *err = "invalid APNG frame rectangle";
+                return nullptr;
+            }
         }
         const uint64_t total =
             static_cast<uint64_t>(cw) * static_cast<uint64_t>(ch) * frames.size();

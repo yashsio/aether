@@ -843,6 +843,49 @@ void test_apng_and_animation_loader() {
     }
     std::remove(path);
 
+    // A late second IHDR must not shrink the canvas under validated frames.
+    std::vector<uint8_t> late_ihdr(apng.begin(), apng.end() - 12); // drop IEND
+    std::vector<uint8_t> small_ihdr = ihdr;
+    small_ihdr[3] = 1; // width
+    small_ihdr[7] = 1; // height
+    append_png_chunk(late_ihdr, "IHDR", small_ihdr);
+    append_png_chunk(late_ihdr, "IEND", {});
+    std::vector<AnimationFrame> bad_frames;
+    err.clear();
+    CHECK(!decode_anim_frames(late_ihdr.data(), late_ihdr.size(), &bad_frames, &err));
+    CHECK(!err.empty());
+
+    // x + w must not overflow the frame-rectangle validation.
+    std::vector<uint8_t> overflow_apng = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    append_png_chunk(overflow_apng, "IHDR", ihdr);
+    append_png_chunk(overflow_apng, "acTL", actl);
+    auto fctl_data = [](uint32_t seq, uint32_t w, uint32_t h, uint32_t x, uint32_t y) {
+        std::vector<uint8_t> c;
+        put_be32(c, seq);
+        put_be32(c, w);
+        put_be32(c, h);
+        put_be32(c, x);
+        put_be32(c, y);
+        c.push_back(0);
+        c.push_back(1); // delay numerator
+        c.push_back(0);
+        c.push_back(10); // delay denominator
+        c.push_back(0);  // dispose
+        c.push_back(0);  // blend
+        return c;
+    };
+    append_png_chunk(overflow_apng, "fcTL", fctl_data(0, 1, 1, 0x7FFFFFFFu, 0));
+    append_png_chunk(overflow_apng, "IDAT", idat1);
+    append_png_chunk(overflow_apng, "fcTL", fctl_data(1, 1, 1, 0, 0));
+    fdat.clear();
+    put_be32(fdat, 2);
+    fdat.insert(fdat.end(), idat1.begin(), idat1.end());
+    append_png_chunk(overflow_apng, "fdAT", fdat);
+    append_png_chunk(overflow_apng, "IEND", {});
+    err.clear();
+    CHECK(!decode_anim_frames(overflow_apng.data(), overflow_apng.size(), &bad_frames, &err));
+    CHECK(!err.empty());
+
     // Still PNGs are not misclassified as animations.
     std::vector<AnimationFrame> still;
     CHECK(!decode_anim_frames(p0.data(), p0.size(), &still, &err));
