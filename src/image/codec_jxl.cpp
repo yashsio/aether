@@ -97,7 +97,7 @@ Image decode_jxl(const uint8_t* data, size_t size, std::string* err) {
             JxlPixelFormat format{4, JXL_TYPE_UINT8, JXL_LITTLE_ENDIAN, 0};
             size_t bytes = 0;
             if (JxlDecoderImageOutBufferSize(dec, &format, &bytes) != JXL_DEC_SUCCESS ||
-                bytes < img.px.size())
+                bytes != img.px.size())
                 return fail("JPEG XL output buffer size mismatch");
             if (JxlDecoderSetImageOutBuffer(dec, &format, img.px.data(), bytes) !=
                 JXL_DEC_SUCCESS)
@@ -303,6 +303,15 @@ std::unique_ptr<AnimationSource> open_jxl_animation_source(const uint8_t* data,
                 return nullptr;
             }
             std::string reason;
+            if (info.xsize > static_cast<uint32_t>(limits::kMaxImageSide) ||
+                info.ysize > static_cast<uint32_t>(limits::kMaxImageSide)) {
+                JxlDecoderDestroy(dec);
+                if (err && err->empty())
+                    *err = "JPEG XL image is too large (" + std::to_string(info.xsize) +
+                           "x" + std::to_string(info.ysize) +
+                           " exceeds the decode limit)";
+                return nullptr;
+            }
             if (!check_dimensions(static_cast<int>(info.xsize),
                                   static_cast<int>(info.ysize),
                                   limits::kMaxImagePixels, &reason,

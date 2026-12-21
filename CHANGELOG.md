@@ -27,9 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Ctrl+S` no longer replaces animated images or multi-page TIFFs with a
   single rotated frame; it writes `<name>.rotated.png` and keeps the
   original.
-
-### Fixed
-
 - `F` toggles between fit and 1:1 instead of always fitting.
 - Resizing the window clamps the pan offsets when not in fit mode.
 - Multi-output and fractional HiDPI scale changes update the buffer scale
@@ -39,6 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Passing a directory opens its first image instead of the parent directory.
 - Saving a rotation through a symlink updates the target instead of replacing
   the link.
+- File reads open the path once and reject non-regular files, so a FIFO
+  cannot block the viewer, and allocation failures are reported instead of
+  thrown.
+- HEIF and JPEG XL animation dimensions are validated before integer casts
+  or output-buffer sizing.
+- EXIF orientation failures are handled inside the decoder's error path
+  instead of escaping as exceptions.
 
 ## [1.0.0-rc.1] - 2026-12-21
 

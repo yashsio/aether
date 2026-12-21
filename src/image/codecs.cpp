@@ -21,12 +21,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <limits>
 #include <new>
 #include <stdexcept>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace aether {
 
@@ -228,9 +231,19 @@ bool decode_image(const uint8_t* data, size_t size, Image* out, std::string* err
             local = "image is too large to decode";
         }
         if (!img.empty()) {
-            const int orientation = exif_orientation(data, size);
-            if (orientation > 1)
-                img = orient_image(img, orientation);
+            try {
+                const int orientation = exif_orientation(data, size);
+                if (orientation > 1)
+                    img = orient_image(img, orientation);
+            } catch (const std::bad_alloc&) {
+                if (err)
+                    *err = "not enough memory to orient image";
+                return false;
+            } catch (const std::length_error&) {
+                if (err)
+                    *err = "image is too large to orient";
+                return false;
+            }
             *out = std::move(img);
             return true;
         }
@@ -355,48 +368,70 @@ int tiff_page_count(const uint8_t*, size_t) { return 1; }
 
 bool read_file(const std::string& path, std::vector<uint8_t>* out, std::string* err,
                size_t max_bytes) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    if (!fs::is_regular_file(path, ec)) {
+    if (!out) {
+        if (err)
+            *err = "no output buffer";
+        return false;
+    }
+    // Open once and inspect the descriptor: checking the path first and
+    // reopening it later is a TOCTOU race (a regular file can be replaced by
+    // a FIFO, which would block the open). O_NONBLOCK makes a FIFO open
+    // return immediately; fstat then rejects anything non-regular.
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) {
         if (err)
             *err = "cannot open " + path;
         return false;
     }
-    const uintmax_t file_size = fs::file_size(path, ec);
-    if (ec) {
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
         if (err)
-            *err = "cannot read " + path;
+            *err = "cannot open " + path;
         return false;
     }
+    const uint64_t file_size = static_cast<uint64_t>(st.st_size);
     if (file_size > max_bytes) {
+        ::close(fd);
         if (err)
             *err = "file is too large (" + std::to_string(file_size) + " bytes, limit " +
                    std::to_string(max_bytes) + ")";
         return false;
     }
 
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f) {
+    try {
+        out->resize(static_cast<size_t>(file_size));
+    } catch (const std::bad_alloc&) {
+        ::close(fd);
         if (err)
-            *err = "cannot open " + path;
+            *err = "not enough memory to read " + path;
         return false;
-    }
-    const std::streamoff end = f.tellg();
-    if (end < 0) {
-        if (err)
-            *err = "cannot read " + path;
-        return false;
-    }
-    const size_t size = static_cast<size_t>(end);
-    if (size > max_bytes) {
+    } catch (const std::length_error&) {
+        ::close(fd);
         if (err)
             *err = "file is too large";
         return false;
     }
-    out->resize(size);
-    f.seekg(0);
-    if (size > 0 && !f.read(reinterpret_cast<char*>(out->data()),
-                            static_cast<std::streamsize>(size))) {
+
+    size_t done = 0;
+    while (done < out->size()) {
+        const ssize_t n = ::read(fd, out->data() + done, out->size() - done);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            const int saved = errno;
+            ::close(fd);
+            out->clear();
+            if (err)
+                *err = "read error: " + path + ": " + std::strerror(saved);
+            return false;
+        }
+        if (n == 0)
+            break; // the file shrank while reading
+        done += static_cast<size_t>(n);
+    }
+    ::close(fd);
+    if (done != out->size()) {
         out->clear();
         if (err)
             *err = "read error: " + path;

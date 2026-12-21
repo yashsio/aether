@@ -357,6 +357,15 @@ void test_read_file() {
     err.clear();
     CHECK(!aether::read_file(".", &bytes, &err));
     CHECK(!err.empty());
+
+    // A FIFO must be rejected without blocking.
+    const char* fifo = "aether_test_fifo";
+    std::remove(fifo);
+    CHECK(::mkfifo(fifo, 0600) == 0);
+    err.clear();
+    CHECK(!aether::read_file(fifo, &bytes, &err));
+    CHECK(!err.empty());
+    std::remove(fifo);
 }
 
 uint32_t png_crc32(const uint8_t* data, size_t n) {

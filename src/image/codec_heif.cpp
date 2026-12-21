@@ -154,8 +154,8 @@ public:
             heif_image_get_plane_readonly(img, heif_channel_interleaved, &stride);
         const uint32_t duration = heif_image_get_duration(img);
         std::string reason;
-        if (!plane || w <= 0 || h <= 0 || stride < w * 4 ||
-            !check_dimensions(w, h, limits::kMaxImagePixels, &reason, "HEIF image")) {
+        if (!plane || !check_dimensions(w, h, limits::kMaxImagePixels, &reason, "HEIF image") ||
+            stride < w * 4) {
             heif_image_release(img);
             if (err && err->empty())
                 *err = reason.empty() ? "HEIF image plane is unavailable" : reason;
