@@ -201,9 +201,34 @@ jobs:
             CC=clang CXX=clang++ \
               cmake -B build-fuzz -DAETHER_FUZZ=ON -DAETHER_GL=OFF
             cmake --build build-fuzz -j"$(nproc)"
-            ./build-fuzz/fuzz_decode    -max_total_time=30 tests/fuzz/corpus
-            ./build-fuzz/fuzz_animation -max_total_time=30 tests/fuzz/corpus
+
+            # Fuzz from a copy so generated inputs do not dirty the checkout.
+            rm -rf build-fuzz/corpus
+            cp -a tests/fuzz/corpus build-fuzz/corpus
+            mkdir -p build-fuzz/artifacts/decode build-fuzz/artifacts/animation
+
+            status=0
+            ./build-fuzz/fuzz_decode \
+              -max_total_time=30 \
+              -artifact_prefix=build-fuzz/artifacts/decode/ \
+              build-fuzz/corpus 2>&1 | tee build-fuzz/fuzz_decode.log || status=1
+            ./build-fuzz/fuzz_animation \
+              -max_total_time=30 \
+              -artifact_prefix=build-fuzz/artifacts/animation/ \
+              build-fuzz/corpus 2>&1 | tee build-fuzz/fuzz_animation.log || status=1
+            exit "$status"
           '
+
+      - name: Upload fuzzer artifacts
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fuzz-artifacts
+          path: |
+            build-fuzz/artifacts/
+            build-fuzz/fuzz_*.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   aarch64:
     name: Build and test (aarch64)
