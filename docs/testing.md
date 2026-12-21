@@ -64,16 +64,15 @@ clean.
 
 - **clang-tidy** runs with the focused check set in `.clang-tidy`
   (`bugprone-*`, `performance-*`, `portability-*` plus the Clang analyzer,
-  minus style-only checks). Configure with
-  `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, then:
+  minus style-only checks). Inside the dev shell run:
   ```sh
-  for f in $(find "$PWD/src" -name '*.cpp'); do
-      clang-tidy -p build "$f"
-  done
+  nix develop --command bash scripts/clang_tidy.sh
   ```
-  The only remaining reports come from vendored stb headers; clang-tidy
-  cannot filter analyzer path diagnostics inside them, so CI ignores warnings
-  under `third_party/` and fails on everything else.
+  The script builds the Wayland protocol headers, forwards the Nix compiler
+  wrapper's include/toolchain flags to clang-tidy, and fails on warnings or
+  errors outside `third_party/`. The only remaining reports come from vendored
+  stb headers; clang-tidy cannot filter analyzer path diagnostics inside
+  them.
 - **valgrind** runs both test binaries:
   ```sh
   valgrind --error-exitcode=1 --leak-check=full \

@@ -23,6 +23,7 @@ bool natural_less(const std::string& a, const std::string& b) {
                 ++ej;
             // Skip leading zeros, compare length then lexicographically.
             size_t si = i, sj = j;
+            // NOLINTNEXTLINE(bugprone-infinite-loop): si is incremented below
             while (si + 1 < ei && a[si] == '0')
                 ++si;
             while (sj + 1 < ej && b[sj] == '0')

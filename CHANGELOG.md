@@ -59,6 +59,12 @@ viewer with a CPU `wl_shm` renderer and an optional EGL/GLES2 backend.
 
 ### Fixed
 
+- clang-tidy now runs with the Nix compiler wrapper's include paths and
+  generated Wayland headers, so static analysis actually parses the project
+  and fails on compiler errors instead of silently checking nothing.
+- clang-tidy `bugprone-infinite-loop` false positives on the libjpeg scanline
+  loops and the natural-sort zero skipping are suppressed with comments that
+  explain why the loops make progress.
 - 16-bit PNGs are read as raw samples instead of being implicitly
   sRGB-encoded, fixing washed-out colors.
 - Hardened libraw output bounds and an error-path leak, JPEG/JPEG XL/ICC
