@@ -93,7 +93,9 @@ see [Building](docs/build.md) for details.
 
 Prebuilt static binaries (x86_64 and aarch64, core codecs plus WebP) are
 attached to [releases](https://github.com/yashsio/aether/releases) as tarballs
-with a `SHA256SUMS` file.
+with a `SHA256SUMS` file, CycloneDX SBOMs and signed build provenance
+attestations. Changes are tracked by hand in [CHANGELOG.md](CHANGELOG.md); see
+[Releasing](docs/releasing.md) for the release process.
 
 ## Documentation
 
@@ -107,6 +109,7 @@ The detailed documentation lives in [docs/](docs/README.md):
 - [Limits and safety](docs/limits-and-safety.md)
 - [Platform](docs/platform.md) - Wayland protocols and compositor notes
 - [Testing](docs/testing.md) - suites, sanitizers, build matrix
+- [Releasing](docs/releasing.md) - versioning, changelog, release policy
 
 ## License
 

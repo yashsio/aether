@@ -13,6 +13,7 @@ viewer written in C++17.
 | [limits-and-safety.md](limits-and-safety.md) | Decode limits, EXIF orientation, atomic saves, allocation failure handling |
 | [platform.md](platform.md) | Wayland protocols used, window/input/drag-and-drop layers, fractional scaling, compositor notes |
 | [testing.md](testing.md) | Test suites, sanitizer builds, the local build matrix, live GPU validation |
+| [releasing.md](releasing.md) | Versioning, hand-written changelog, release workflow, attestations, SBOMs, repository policy |
 
 The top-level [README](../README.md) is the short overview. Source comments
 remain the reference for individual functions; these documents describe the

@@ -160,8 +160,10 @@ is absent.
 ## Releases
 
 Pushing a tag matching `vMAJOR.MINOR.PATCH` (optionally with a `-prerelease`
-suffix) runs `.github/workflows/release.yml`. The tag must equal the CMake
-project version, and tags containing `-` are published as prereleases. The
+suffix) runs `.github/workflows/release.yml`. The version is kept in one place,
+the top-level `VERSION` file, which CMake and the Nix package both read. The
+tag must match `VERSION`, `CHANGELOG.md` must contain a hand-written section
+for that version, and tags containing `-` are published as prereleases. The
 workflow can also be dispatched manually with the name of an existing tag.
 
 Each architecture builds `packages.<system>.static` (x86_64 and aarch64): a
@@ -170,15 +172,22 @@ GIF, HDR, PSD, PNM, PIC, SVG) plus WebP, and the CPU renderer only. Optional
 system backends (libpng, libjpeg-turbo, libtiff, libheif, libjxl, librsvg,
 libraw, lcms2) and EGL/GLES2 are left out of the tarball; use the Nix package
 for those. Each tarball contains `bin/aether`, the desktop file, the icon,
-README and LICENSE. Both tarballs and a `SHA256SUMS` file are attached to the
-GitHub release.
+README and LICENSE, is reproducible (sorted metadata, zero mtimes, no gzip
+timestamp), and is smoke-tested in a network-isolated container.
+
+The GitHub release body comes from the matching changelog section plus
+verification and installation commands. Tarballs and CycloneDX build-time
+SBOMs are attached with signed build provenance attestations and a
+`SHA256SUMS` file. Publishing waits on the protected `release` environment.
+See [releasing.md](releasing.md) for the full policy and checklist.
 
 ## CI
 
 CI runs on pushes to main, PRs targeting main and manual dispatches, with
-the Nix store cached. Jobs: full sanitizer build, hermetic baseline,
-clang-tidy + valgrind, flake evaluation and package build, a 30-second
-libFuzzer smoke run per target, and an aarch64 Release build with tests.
+the Nix store cached. Jobs: version/changelog consistency, full sanitizer
+build, hermetic baseline, clang-tidy + valgrind, flake evaluation and package
+build, a 30-second libFuzzer smoke run per target, and an aarch64 Release
+build with tests.
 
 When EGL/GLES2 is found, CTest also runs the offscreen GPU renderer test
 (`gl`, from `tests/test_gl.cpp`); it skips cleanly if no EGL driver can be
