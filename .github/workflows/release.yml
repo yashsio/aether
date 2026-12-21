@@ -22,9 +22,36 @@ env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  validate:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Check tag format and CMake version
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^project(aether VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)
+          echo "CMake project version: $version"
+          echo "Release tag: $RELEASE_TAG"
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Release tag must look like vMAJOR.MINOR.PATCH[-PRERELEASE]" >&2
+            exit 1
+          fi
+          if [[ "$RELEASE_TAG" != "v$version" && "$RELEASE_TAG" != "v$version-"* ]]; then
+            echo "Tag $RELEASE_TAG does not match CMake project version $version" >&2
+            exit 1
+          fi
+
   build:
     name: Build (${{ matrix.arch }})
+    needs: validate
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +63,7 @@ jobs:
 
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
 
@@ -45,43 +72,78 @@ jobs:
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build (static, reproducible)
-        run: nix build .#static
+      - name: Cache Nix store
+        uses: nix-community/cache-nix-action@v6
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build static release binary
+        run: nix build .#static --print-build-logs
 
       - name: Package
         run: |
-          mkdir -p dist
-          install -m755 result/bin/aether dist/aether
-          cp README.md LICENSE dist/
-          strip --strip-all dist/aether
-          tar -C dist -czf "aether-${RELEASE_TAG}-linux-${{ matrix.arch }}.tar.gz" .
+          set -euo pipefail
+          name="aether-${RELEASE_TAG}-linux-${{ matrix.arch }}"
+          version="${RELEASE_TAG#v}"
+          version="${version%%-*}"
+          mkdir -p "dist/$name/bin" "dist/$name/share"
+          install -m755 result/bin/aether "dist/$name/bin/aether"
+          cp -r result/share/applications "dist/$name/share/"
+          cp -r result/share/icons "dist/$name/share/"
+          install -m644 README.md LICENSE "dist/$name/"
+          # The tarball must be a self-contained static executable that reports
+          # the version from the tag.
+          if ldd "dist/$name/bin/aether" >/dev/null 2>&1; then
+            echo "release binary is dynamically linked" >&2
+            exit 1
+          fi
+          got="$("./dist/$name/bin/aether" --version)"
+          test "$got" = "aether $version"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          rm -rf "dist/$name"
+          tar -tzf "dist/$name.tar.gz"
 
       - name: Upload package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-files-${{ matrix.arch }}
-          path: aether-${{ env.RELEASE_TAG }}-linux-${{ matrix.arch }}.tar.gz
+          path: dist/*.tar.gz
           if-no-files-found: error
+          retention-days: 7
 
   release:
     name: Create GitHub Release
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
 
     steps:
       - name: Download packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v5
         with:
           pattern: release-files-*
-          path: dist/
+          path: dist
           merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ env.RELEASE_TAG }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           generate_release_notes: true
-          files: dist/*
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
