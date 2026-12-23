@@ -37,6 +37,14 @@ Image decode_webp(const uint8_t* data, size_t size, std::string* err) {
             *err = "webp decode failed";
         return {};
     }
+    if (w != features.width || h != features.height ||
+        !check_dimensions(w, h, limits::kMaxImagePixels, &reason, "WebP image")) {
+        WebPFree(rgba);
+        if (err)
+            *err = reason.empty() ? "webp decoded dimensions do not match its header"
+                                  : reason;
+        return {};
+    }
 
     try {
         Image img = Image::create(w, h);
@@ -47,6 +55,21 @@ Image decode_webp(const uint8_t* data, size_t size, std::string* err) {
         WebPFree(rgba);
         if (err)
             *err = "not enough memory to decode WebP image";
+        return {};
+    } catch (const std::length_error&) {
+        WebPFree(rgba);
+        if (err)
+            *err = "WebP image is too large to decode";
+        return {};
+    } catch (const std::exception& e) {
+        WebPFree(rgba);
+        if (err)
+            *err = e.what();
+        return {};
+    } catch (...) {
+        WebPFree(rgba);
+        if (err)
+            *err = "webp decode failed";
         return {};
     }
 }
@@ -65,7 +88,10 @@ public:
           mW(static_cast<int>(info.canvas_width)),
           mH(static_cast<int>(info.canvas_height)) {
         WebPAnimDecoderOptions opts;
-        WebPAnimDecoderOptionsInit(&opts);
+        if (!WebPAnimDecoderOptionsInit(&opts)) {
+            mDec = nullptr;
+            return;
+        }
         opts.color_mode = MODE_RGBA;
         mDec = WebPAnimDecoderNew(&mData, &opts);
     }
@@ -122,6 +148,14 @@ public:
         } catch (const std::length_error&) {
             if (err)
                 *err = "WebP animation is too large to decode";
+            return false;
+        } catch (const std::exception& e) {
+            if (err)
+                *err = e.what();
+            return false;
+        } catch (...) {
+            if (err)
+                *err = "webp animation decode failed";
             return false;
         }
     }
@@ -240,6 +274,14 @@ std::unique_ptr<AnimationSource> open_webp_animation_source(const uint8_t* data,
         if (err)
             *err = "WebP animation is too large to decode";
         return nullptr;
+    } catch (const std::exception& e) {
+        if (err)
+            *err = e.what();
+        return nullptr;
+    } catch (...) {
+        if (err)
+            *err = "webp animation decode failed";
+        return nullptr;
     }
 }
 
@@ -298,11 +340,29 @@ std::vector<uint8_t> encode_webp(const Image& img, std::string* err) {
     WebPPictureFree(&picture);
 
     std::vector<uint8_t> out;
-    if (ok)
-        out.assign(writer.mem, writer.mem + writer.size);
+    if (ok && writer.size > 0 && writer.mem) {
+        try {
+            out.assign(writer.mem, writer.mem + writer.size);
+        } catch (const std::bad_alloc&) {
+            WebPMemoryWriterClear(&writer);
+            if (err)
+                *err = "not enough memory to encode WebP image";
+            return {};
+        } catch (const std::length_error&) {
+            WebPMemoryWriterClear(&writer);
+            if (err)
+                *err = "WebP image is too large to encode";
+            return {};
+        } catch (...) {
+            WebPMemoryWriterClear(&writer);
+            if (err)
+                *err = "webp encode failed";
+            return {};
+        }
+    }
     WebPMemoryWriterClear(&writer);
 
-    if (!ok && err)
+    if ((!ok || out.empty()) && err)
         *err = "webp encode failed";
     return out;
 }

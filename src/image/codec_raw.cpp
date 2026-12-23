@@ -12,18 +12,67 @@ namespace aether {
 
 namespace {
 
-// Cheap container sniff so arbitrary data does not reach libraw. TIFF-based
+uint16_t tiff_rd16(const uint8_t* p, bool little) {
+    return little ? static_cast<uint16_t>(p[0] | (p[1] << 8))
+                  : static_cast<uint16_t>((p[0] << 8) | p[1]);
+}
+
+uint32_t tiff_rd32(const uint8_t* p, bool little) {
+    return little ? (static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+                     (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24))
+                  : ((static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+                     (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]));
+}
+
+// Ordinary TIFFs must fall through to libtiff instead of being claimed by
+// libraw. Classic TIFF-based camera RAW containers carry at least one
+// format-specific tag in IFD0 (DNG/CFA tags, or SubIFDs for NEF/ARW/PEF).
+bool classic_tiff_has_raw_tags(const uint8_t* data, size_t size, bool little) {
+    const uint32_t ifd = tiff_rd32(data + 4, little);
+    if (ifd < 8 || ifd > size || size - ifd < 2)
+        return false;
+    uint16_t count = tiff_rd16(data + ifd, little);
+    if (count > 4096)
+        count = 4096; // sanity bound; IFD0 never needs that many entries
+    for (uint32_t i = 0; i < count; ++i) {
+        const size_t entry = static_cast<size_t>(ifd) + 2 + static_cast<size_t>(i) * 12;
+        if (entry + 12 > size)
+            break;
+        const uint16_t tag = tiff_rd16(data + entry, little);
+        switch (tag) {
+        case 0x014A: // SubIFDs (NEF, ARW, PEF, ...)
+        case 0x828D: // CFARepeatPatternDim
+        case 0x828E: // CFAPattern
+        case 0xC612: // DNGVersion
+        case 0xC613: // DNGBackwardVersion
+        case 0xC616: // CFAPlaneColor
+        case 0xC617: // CFALayout
+            return true;
+        default:
+            break;
+        }
+    }
+    return false;
+}
+
+// Cheap container sniff so ordinary files do not reach libraw. TIFF-based
 // RAW files (DNG, CR2, NEF, ARW, PEF, SRW, ...) are validated by libraw
 // itself; this only rejects data that cannot possibly be a RAW container.
 bool raw_signature(const uint8_t* data, size_t size) {
     if (!data || size < 8)
         return false;
-    const bool tiff =
-        (data[0] == 'I' && data[1] == 'I' &&
-         ((data[2] == 42 && data[3] == 0) || (data[2] == 'U' && data[3] == 0))) ||
-        (data[0] == 'M' && data[1] == 'M' && data[2] == 0 && data[3] == 42);
-    if (tiff)
-        return true;
+    const bool little = data[0] == 'I' && data[1] == 'I';
+    const bool big = data[0] == 'M' && data[1] == 'M';
+    if (little && data[2] == 42 && data[3] == 0) {
+        // Canon CR2 has a "CR\2\0" signature right after the TIFF header.
+        if (size >= 10 && data[8] == 'C' && data[9] == 'R')
+            return true;
+        return classic_tiff_has_raw_tags(data, size, true);
+    }
+    if (big && data[2] == 0 && data[3] == 42)
+        return classic_tiff_has_raw_tags(data, size, false);
+    if (little && data[2] == 'U' && data[3] == 0)
+        return true; // legacy ORF-style TIFF header
     if (size >= 15 && std::memcmp(data, "FUJIFILMCCD-RAW", 15) == 0)
         return true; // RAF
     if (size >= 12 && std::memcmp(data + 4, "ftyp", 4) == 0 &&
@@ -133,6 +182,14 @@ Image decode_raw(const uint8_t* data, size_t size, std::string* err) {
     } catch (const std::length_error&) {
         if (err)
             *err = "RAW image is too large to decode";
+        return {};
+    } catch (const std::exception& e) {
+        if (err)
+            *err = std::string("raw: ") + e.what();
+        return {};
+    } catch (...) {
+        if (err)
+            *err = "raw: decode failed";
         return {};
     }
 }

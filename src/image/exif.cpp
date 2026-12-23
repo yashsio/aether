@@ -113,6 +113,41 @@ int png_orientation(const uint8_t* d, size_t n) {
     return 1;
 }
 
+int webp_orientation(const uint8_t* d, size_t n) {
+    if (n < 12 || std::memcmp(d, "RIFF", 4) != 0 ||
+        std::memcmp(d + 8, "WEBP", 4) != 0)
+        return 1;
+    size_t pos = 12;
+    while (pos + 8 <= n) {
+        const uint8_t* fourcc = d + pos;
+        const uint32_t len = static_cast<uint32_t>(d[pos + 4]) |
+                             (static_cast<uint32_t>(d[pos + 5]) << 8) |
+                             (static_cast<uint32_t>(d[pos + 6]) << 16) |
+                             (static_cast<uint32_t>(d[pos + 7]) << 24);
+        if (len > n - pos - 8)
+            break;
+        const uint8_t* payload = d + pos + 8;
+        if (std::memcmp(fourcc, "EXIF", 4) == 0) {
+            // The chunk normally stores a TIFF header directly, but some
+            // writers include the JPEG APP1 "Exif\0\0" prefix.
+            const uint8_t* tiff = payload;
+            size_t tiff_len = len;
+            if (tiff_len >= 6 && std::memcmp(tiff, "Exif\0\0", 6) == 0) {
+                tiff += 6;
+                tiff_len -= 6;
+            }
+            const int o = parse_tiff_orientation(tiff, tiff_len);
+            if (o != 1)
+                return o;
+        }
+        const size_t advance = 8 + static_cast<size_t>(len) + (len & 1u);
+        if (advance > n - pos)
+            break;
+        pos += advance;
+    }
+    return 1;
+}
+
 } // namespace
 
 int exif_orientation(const uint8_t* data, size_t size) {
@@ -122,6 +157,9 @@ int exif_orientation(const uint8_t* data, size_t size) {
         return jpeg_orientation(data, size);
     if (size >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G')
         return png_orientation(data, size);
+    if (size >= 12 && std::memcmp(data, "RIFF", 4) == 0 &&
+        std::memcmp(data + 8, "WEBP", 4) == 0)
+        return webp_orientation(data, size);
     return 1;
 }
 

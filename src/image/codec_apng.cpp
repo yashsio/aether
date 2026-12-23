@@ -53,7 +53,8 @@ void append_chunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* 
     put_be32(out, static_cast<uint32_t>(len));
     const size_t type_pos = out.size();
     out.insert(out.end(), type, type + 4);
-    out.insert(out.end(), data, data + len);
+    if (len > 0 && data)
+        out.insert(out.end(), data, data + len);
     put_be32(out, crc32(out.data() + type_pos, 4 + len));
 }
 
@@ -201,6 +202,10 @@ public:
             mCanvas.assign(static_cast<size_t>(mW) * mH * 4, 0);
         } catch (const std::bad_alloc&) {
             return false;
+        } catch (const std::length_error&) {
+            return false;
+        } catch (...) {
+            return false;
         }
         return true;
     }
@@ -279,6 +284,14 @@ public:
         } catch (const std::length_error&) {
             if (err)
                 *err = "APNG frame is too large to decode";
+            return false;
+        } catch (const std::exception& e) {
+            if (err)
+                *err = e.what();
+            return false;
+        } catch (...) {
+            if (err)
+                *err = "APNG frame decode failed";
             return false;
         }
     }
@@ -441,6 +454,14 @@ std::unique_ptr<AnimationSource> open_apng_animation_source(const uint8_t* data,
     } catch (const std::length_error&) {
         if (err)
             *err = "APNG is too large to decode";
+        return nullptr;
+    } catch (const std::exception& e) {
+        if (err)
+            *err = e.what();
+        return nullptr;
+    } catch (...) {
+        if (err)
+            *err = "APNG decode failed";
         return nullptr;
     }
 }

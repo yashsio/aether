@@ -1,5 +1,7 @@
 #include "image/codecs.hpp"
 
+#include "image/ops.hpp"
+
 #include <tiffio.h>
 
 #include <algorithm>
@@ -116,9 +118,20 @@ Image decode_tiff(const uint8_t* data, size_t size, std::string* err) {
     }
 
     try {
+        // libtiff's RGBA reader transforms the stored raster to the requested
+        // orientation, but only supports flips and would distort rotated
+        // images. Request the stored orientation to get the raw raster, then
+        // apply the EXIF/TIFF orientation ourselves.
+        uint16_t stored_orientation = ORIENTATION_TOPLEFT;
+        if (!TIFFGetField(tif, TIFFTAG_ORIENTATION, &stored_orientation))
+            stored_orientation = ORIENTATION_TOPLEFT;
+        const int orientation =
+            (stored_orientation >= 1 && stored_orientation <= 8)
+                ? static_cast<int>(stored_orientation)
+                : 1;
         std::vector<uint32_t> raster(static_cast<size_t>(w) * h);
-        const int read_ok =
-            TIFFReadRGBAImageOriented(tif, w, h, raster.data(), ORIENTATION_TOPLEFT, 0);
+        const int read_ok = TIFFReadRGBAImageOriented(
+            tif, w, h, raster.data(), static_cast<int>(orientation), 0);
         TIFFClose(tif);
         tif = nullptr;
         if (!read_ok) {
@@ -139,6 +152,8 @@ Image decode_tiff(const uint8_t* data, size_t size, std::string* err) {
                 dst[x * 4 + 3] = TIFFGetA(p);
             }
         }
+        if (orientation > 1)
+            img = orient_image(img, orientation);
         return img;
     } catch (const std::bad_alloc&) {
         if (tif)
@@ -151,6 +166,18 @@ Image decode_tiff(const uint8_t* data, size_t size, std::string* err) {
             TIFFClose(tif);
         if (err)
             *err = "TIFF image is too large to decode";
+        return {};
+    } catch (const std::exception& e) {
+        if (tif)
+            TIFFClose(tif);
+        if (err)
+            *err = e.what();
+        return {};
+    } catch (...) {
+        if (tif)
+            TIFFClose(tif);
+        if (err)
+            *err = "tiff decode failed";
         return {};
     }
 }
@@ -171,7 +198,7 @@ tmsize_t write_proc(thandle_t handle, void* buf, tmsize_t n) {
     if (end > w->data.size()) {
         try {
             w->data.resize(end, 0);
-        } catch (const std::bad_alloc&) {
+        } catch (...) {
             return -1;
         }
     }
@@ -223,17 +250,24 @@ std::vector<uint8_t> encode_tiff(const Image& img, std::string* err) {
         return {};
     }
 
-    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, static_cast<uint32_t>(img.w));
-    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, static_cast<uint32_t>(img.h));
-    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 4);
-    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
-    TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
-    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
-    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB);
     uint16_t extra = EXTRASAMPLE_UNASSALPHA;
-    TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, 1, &extra);
-    TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_NONE);
-    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, TIFFDefaultStripSize(tif, 0));
+    const bool fields_ok =
+        TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, static_cast<uint32_t>(img.w)) == 1 &&
+        TIFFSetField(tif, TIFFTAG_IMAGELENGTH, static_cast<uint32_t>(img.h)) == 1 &&
+        TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 4) == 1 &&
+        TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8) == 1 &&
+        TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT) == 1 &&
+        TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG) == 1 &&
+        TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB) == 1 &&
+        TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, 1, &extra) == 1 &&
+        TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_NONE) == 1 &&
+        TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, TIFFDefaultStripSize(tif, 0)) == 1;
+    if (!fields_ok) {
+        TIFFClose(tif);
+        if (err && err->empty())
+            *err = "tiff writer field setup failed";
+        return {};
+    }
 
     for (int y = 0; y < img.h; ++y) {
         if (TIFFWriteScanline(tif, const_cast<uint8_t*>(img.row(y)), y, 0) < 0) {
@@ -262,10 +296,10 @@ int tiff_page_count(const uint8_t* data, size_t size) {
                                null_write_proc, seek_proc, close_proc, size_proc,
                                map_proc, unmap_proc);
     if (!tif)
-        return 1;
+        return 0; // malformed TIFF: callers must treat it as unsafe to replace
     const int pages = static_cast<int>(TIFFNumberOfDirectories(tif));
     TIFFClose(tif);
-    return pages > 1 ? pages : 1;
+    return pages > 0 ? pages : 0;
 }
 
 void register_tiff_codec(std::vector<Codec>& v) {

@@ -103,66 +103,119 @@ Image decode_stb(const uint8_t* data, size_t size, std::string* err) {
         if (err)
             *err = "not enough memory to decode image";
         return {};
+    } catch (const std::length_error&) {
+        stbi_image_free(rgba);
+        if (err)
+            *err = "image is too large to decode";
+        return {};
+    } catch (const std::exception& e) {
+        stbi_image_free(rgba);
+        if (err)
+            *err = e.what();
+        return {};
+    } catch (...) {
+        stbi_image_free(rgba);
+        if (err)
+            *err = "decode failed";
+        return {};
+    }
+}
+
+// stb encodes through a C callback, so exceptions must never cross it. The
+// callback records failure instead and the wrapper turns it into an error.
+struct StbWriteCtx {
+    std::vector<uint8_t>* out = nullptr;
+    bool failed = false;
+};
+
+void stb_write_cb(void* ctx, void* data, int size) {
+    auto* c = static_cast<StbWriteCtx*>(ctx);
+    if (!c || !c->out || c->failed)
+        return;
+    if (size < 0 || (size > 0 && !data)) {
+        c->failed = true;
+        return;
+    }
+    if (size == 0)
+        return;
+    try {
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        c->out->insert(c->out->end(), bytes, bytes + size);
+    } catch (...) {
+        c->failed = true;
+        c->out->clear();
     }
 }
 
 std::vector<uint8_t> encode_png(const Image& img, std::string* err) {
     std::vector<uint8_t> out;
-    const int ok = stbi_write_png_to_func(
-        [](void* ctx, void* data, int size) {
-            auto* v = static_cast<std::vector<uint8_t>*>(ctx);
-            v->insert(v->end(), static_cast<uint8_t*>(data), static_cast<uint8_t*>(data) + size);
-        },
-        &out, img.w, img.h, 4, img.px.data(), img.w * 4);
-    if (!ok && err)
+    StbWriteCtx ctx{&out, false};
+    const int ok = stbi_write_png_to_func(stb_write_cb, &ctx, img.w, img.h, 4,
+                                          img.px.data(), img.w * 4);
+    if ((!ok || ctx.failed) && err)
         *err = "png encode failed";
+    if (!ok || ctx.failed)
+        return {};
     return out;
 }
 
 std::vector<uint8_t> encode_bmp(const Image& img, std::string* err) {
     std::vector<uint8_t> out;
-    const int ok = stbi_write_bmp_to_func(
-        [](void* ctx, void* data, int size) {
-            auto* v = static_cast<std::vector<uint8_t>*>(ctx);
-            v->insert(v->end(), static_cast<uint8_t*>(data), static_cast<uint8_t*>(data) + size);
-        },
-        &out, img.w, img.h, 4, img.px.data());
-    if (!ok && err)
+    StbWriteCtx ctx{&out, false};
+    const int ok = stbi_write_bmp_to_func(stb_write_cb, &ctx, img.w, img.h, 4, img.px.data());
+    if ((!ok || ctx.failed) && err)
         *err = "bmp encode failed";
+    if (!ok || ctx.failed)
+        return {};
     return out;
 }
 
 std::vector<uint8_t> encode_tga(const Image& img, std::string* err) {
     std::vector<uint8_t> out;
-    const int ok = stbi_write_tga_to_func(
-        [](void* ctx, void* data, int size) {
-            auto* v = static_cast<std::vector<uint8_t>*>(ctx);
-            v->insert(v->end(), static_cast<uint8_t*>(data), static_cast<uint8_t*>(data) + size);
-        },
-        &out, img.w, img.h, 4, img.px.data());
-    if (!ok && err)
+    StbWriteCtx ctx{&out, false};
+    const int ok = stbi_write_tga_to_func(stb_write_cb, &ctx, img.w, img.h, 4, img.px.data());
+    if ((!ok || ctx.failed) && err)
         *err = "tga encode failed";
+    if (!ok || ctx.failed)
+        return {};
     return out;
 }
 
 std::vector<uint8_t> encode_jpg(const Image& img, std::string* err) {
-    std::vector<uint8_t> flat(static_cast<size_t>(img.w) * img.h * 3);
-    for (size_t i = 0, p = 0; p < flat.size(); i += 4, p += 3) {
-        const uint8_t a = img.px[i + 3];
-        flat[p] = static_cast<uint8_t>(img.px[i] * a / 255);
-        flat[p + 1] = static_cast<uint8_t>(img.px[i + 1] * a / 255);
-        flat[p + 2] = static_cast<uint8_t>(img.px[i + 2] * a / 255);
+    try {
+        std::vector<uint8_t> flat(static_cast<size_t>(img.w) * img.h * 3);
+        for (size_t i = 0, p = 0; p < flat.size(); i += 4, p += 3) {
+            const uint8_t a = img.px[i + 3];
+            flat[p] = static_cast<uint8_t>(img.px[i] * a / 255);
+            flat[p + 1] = static_cast<uint8_t>(img.px[i + 1] * a / 255);
+            flat[p + 2] = static_cast<uint8_t>(img.px[i + 2] * a / 255);
+        }
+        std::vector<uint8_t> out;
+        StbWriteCtx ctx{&out, false};
+        const int ok = stbi_write_jpg_to_func(stb_write_cb, &ctx, img.w, img.h, 3,
+                                              flat.data(), 92);
+        if ((!ok || ctx.failed) && err)
+            *err = "jpg encode failed";
+        if (!ok || ctx.failed)
+            return {};
+        return out;
+    } catch (const std::bad_alloc&) {
+        if (err)
+            *err = "not enough memory to encode JPEG image";
+        return {};
+    } catch (const std::length_error&) {
+        if (err)
+            *err = "JPEG image is too large to encode";
+        return {};
+    } catch (const std::exception& e) {
+        if (err)
+            *err = e.what();
+        return {};
+    } catch (...) {
+        if (err)
+            *err = "jpg encode failed";
+        return {};
     }
-    std::vector<uint8_t> out;
-    const int ok = stbi_write_jpg_to_func(
-        [](void* ctx, void* data, int size) {
-            auto* v = static_cast<std::vector<uint8_t>*>(ctx);
-            v->insert(v->end(), static_cast<uint8_t*>(data), static_cast<uint8_t*>(data) + size);
-        },
-        &out, img.w, img.h, 3, flat.data(), 92);
-    if (!ok && err)
-        *err = "jpg encode failed";
-    return out;
 }
 
 void register_stb_codecs(std::vector<Codec>& v) {
@@ -229,6 +282,10 @@ bool decode_image(const uint8_t* data, size_t size, Image* out, std::string* err
             local = "not enough memory to decode image";
         } catch (const std::length_error&) {
             local = "image is too large to decode";
+        } catch (const std::exception& e) {
+            local = e.what();
+        } catch (...) {
+            local = "decode failed";
         }
         if (!img.empty()) {
             try {
@@ -242,6 +299,14 @@ bool decode_image(const uint8_t* data, size_t size, Image* out, std::string* err
             } catch (const std::length_error&) {
                 if (err)
                     *err = "image is too large to orient";
+                return false;
+            } catch (const std::exception& e) {
+                if (err)
+                    *err = e.what();
+                return false;
+            } catch (...) {
+                if (err)
+                    *err = "could not orient image";
                 return false;
             }
             *out = std::move(img);
@@ -285,6 +350,16 @@ bool decode_all_frames(AnimationSource* source, std::vector<AnimationFrame>* out
         if (err)
             *err = "animation is too large to decode";
         return false;
+    } catch (const std::exception& e) {
+        out->clear();
+        if (err)
+            *err = e.what();
+        return false;
+    } catch (...) {
+        out->clear();
+        if (err)
+            *err = "animation decode failed";
+        return false;
     }
     if (out->empty()) {
         if (err && err->empty())
@@ -312,6 +387,10 @@ bool open_animation_source(const uint8_t* data, size_t size,
             local = "not enough memory to decode animation";
         } catch (const std::length_error&) {
             local = "animation is too large to decode";
+        } catch (const std::exception& e) {
+            local = e.what();
+        } catch (...) {
+            local = "animation decode failed";
         }
         if (source) {
             *out = std::move(source);
@@ -410,6 +489,11 @@ bool read_file(const std::string& path, std::vector<uint8_t>* out, std::string* 
         ::close(fd);
         if (err)
             *err = "file is too large";
+        return false;
+    } catch (...) {
+        ::close(fd);
+        if (err)
+            *err = "not enough memory to read " + path;
         return false;
     }
 
