@@ -31,10 +31,29 @@ Bounds image_bounds(const Frame& f) {
     b.th = dh * f.scale * s;
     if (!(b.tw > 0.0) || !(b.th > 0.0))
         return b;
-    b.x0 = std::max(0, static_cast<int>(b.tx));
-    b.x1 = std::min(f.buf_w, static_cast<int>(std::ceil(b.tx + b.tw)));
-    b.y0 = std::max(0, static_cast<int>(b.ty));
-    b.y1 = std::min(f.buf_h, static_cast<int>(std::ceil(b.ty + b.th)));
+    const auto clamp_trunc = [](double v, int hi) {
+        if (!(v > 0.0))
+            return 0;
+        if (v >= static_cast<double>(hi))
+            return hi;
+        return static_cast<int>(v);
+    };
+    const auto clamp_ceil = [](double v, int hi) {
+        if (!(v > 0.0))
+            return 0;
+        if (v >= static_cast<double>(hi))
+            return hi;
+        const double c = std::ceil(v);
+        if (!(c > 0.0))
+            return 0;
+        if (c >= static_cast<double>(hi))
+            return hi;
+        return static_cast<int>(c);
+    };
+    b.x0 = clamp_trunc(b.tx, f.buf_w);
+    b.x1 = clamp_ceil(b.tx + b.tw, f.buf_w);
+    b.y0 = clamp_trunc(b.ty, f.buf_h);
+    b.y1 = clamp_ceil(b.ty + b.th, f.buf_h);
     return b;
 }
 

@@ -186,7 +186,8 @@ std::vector<std::string> Font::wrap(int px, const std::string& text, int max_wid
                     const uint32_t cp = utf8_next(word, k);
                     const int a = advance(px, cp);
                     if (chunk_w + a > max_width && !chunk.empty()) {
-                        flush();
+                        lines.push_back(std::move(chunk));
+                        chunk.clear();
                         chunk_w = 0;
                     }
                     chunk += word.substr(start, k - start);
