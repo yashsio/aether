@@ -54,10 +54,12 @@ Notes:
   (animated HEIC/AVIF). libjxl streams JPEG XL animations. The still decoder
   keeps the first frame; the animation source yields all of them.
 - libraw handles camera RAW, including TIFF-based containers (DNG, CR2, NEF,
-  ARW, ...). It is registered before libtiff: libraw parses the TIFF header,
-  rejects ordinary TIFFs and they fall through to libtiff. RAW has no encoder,
-  so saving a rotation of a RAW file fails cleanly.
-- TIFF dimensions are checked before allocating the raster.
+  ARW, ...). It is registered before libtiff and only claims TIFF headers that
+  carry RAW-specific markers (DNGVersion, CFA tags, SubIFDs or CR2), so
+  ordinary TIFFs go straight to libtiff. RAW has no encoder, so saving a
+  rotation of a RAW file fails cleanly.
+- TIFF dimensions are checked before allocating the raster, and the
+  Orientation tag is applied after decoding.
 
 ## Encoders
 
@@ -115,8 +117,11 @@ does not negotiate an output color space through `wp_color_manager_v1`.
 
 ## EXIF orientation
 
-JPEG and PNG decode paths read EXIF orientation and apply it so pixels are
-upright before display. See [limits-and-safety.md](limits-and-safety.md).
+JPEG, PNG and WebP (EXIF chunk) stills read the EXIF orientation and apply it
+so pixels are upright before display. TIFF uses its Orientation tag. Streamed
+APNG and animated WebP frames apply the same still-image orientation to both
+the first frame and all subsequent frames. See
+[limits-and-safety.md](limits-and-safety.md).
 
 ## Adding a codec
 

@@ -27,8 +27,11 @@ directories and other non-regular files.
 
 ## EXIF orientation
 
-JPEG and PNG decoding reads EXIF orientation and applies it (`orient_image`)
-so the displayed pixels are upright. Values outside 2..8 are treated as 1.
+JPEG, PNG and WebP (EXIF chunk) decoding reads EXIF orientation and applies
+it (`orient_image`) so the displayed pixels are upright; TIFF applies its
+Orientation tag the same way. Streamed APNG and animated WebP frames apply
+the same transform to every frame, including the first. Values outside 2..8
+are treated as 1.
 
 ## Allocation failures
 
@@ -43,9 +46,10 @@ can at worst fail to open.
 
 1. Chooses the encoder by extension; refuses if there is none.
 2. If the target exists, requires it to be a regular file and preserves its
-   mode (refuses directories, FIFOs, devices).
-3. Writes to a unique sibling temp file (`O_EXCL`), `fsync`s it, and renames it
-   over the target.
+   mode, best-effort ownership and extended attributes (refuses directories,
+   FIFOs, devices).
+3. Writes to a unique sibling temp file (`O_EXCL`) whose name is truncated to
+   fit `NAME_MAX`, `fsync`s it, and renames it over the target.
 4. Best-effort `fsync` of the directory so the rename survives a power loss.
 
 A failed encode or write unlinks the temp file and leaves the original intact.
@@ -61,7 +65,9 @@ A failed encode or write unlinks the temp file and leaves the original intact.
 ## Recoverable deletion
 
 `Delete`/`Backspace` moves the file to the XDG trash (`move_to_trash()`), never
-unlinks it.
+unlinks it. Trash directories must be real directories owned by the current
+user with private permissions; the payload move cannot replace an existing
+entry (`renameat2(RENAME_NOREPLACE)` or link-then-unlink).
 
 ## Testing
 

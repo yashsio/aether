@@ -42,7 +42,8 @@ Navigation keys auto-repeat while held.
 - Two quick clicks near each other count as a double-click even if the
   positions differ slightly.
 - Touchpad pinch zooms around the point under your fingers.
-- `Ctrl`+wheel zooms anchored on the image center; plain wheel/pan scrolls.
+- Wheel zooms around the image center; touchpad/two-finger scrolling pans.
+  `Ctrl`+scroll (wheel or touchpad) zooms as well.
 
 ## Overlays
 
