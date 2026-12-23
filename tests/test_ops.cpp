@@ -8,6 +8,7 @@
 #include "render/render.hpp"
 #include "text/text.hpp"
 #include "image/trash.hpp"
+#include "platform/uri_list.hpp"
 
 #ifdef AETHER_LCMS2
 #include "image/color.hpp"
@@ -83,6 +84,50 @@ void test_utf8_decode() {
     CHECK(i == 1);
     i = 0;
     CHECK(utf8_next(std::string("A"), i) == 'A');
+}
+
+void test_font_wrap_hard_break() {
+    aether::Font font;
+    CHECK(font.load(kFontData, sizeof(kFontData)));
+    const int w = font.advance(16, 'W');
+    CHECK(w > 0);
+    const std::string word(20, 'W');
+    const int max_w = w * 3 + w / 2;
+    CHECK(font.text_width(16, word) > max_w);
+    const std::vector<std::string> lines = font.wrap(16, word, max_w);
+    CHECK(lines.size() >= 2);
+    size_t chars = 0;
+    for (const std::string& line : lines) {
+        CHECK(!line.empty());
+        CHECK(font.text_width(16, line) <= max_w || line.size() == 1);
+        chars += line.size();
+    }
+    CHECK(chars == word.size());
+
+    // Explicit newlines still force breaks alongside hard wrapping.
+    const std::string mixed = "WWWWWWWWWWWWWWWWWWWW\nend";
+    const std::vector<std::string> mixed_lines = font.wrap(16, mixed, max_w);
+    CHECK(mixed_lines.size() >= 3);
+    CHECK(mixed_lines.back() == "end");
+}
+
+void test_uri_list() {
+    using aether::parse_file_uri_list;
+    const std::string list =
+        "# comment\r\n"
+        "file:///tmp/a%20b.png\r\n"
+        "https://example.com/remote.png\n"
+        "file://localhost/tmp/local.png\n"
+        "file://otherhost/tmp/remote.png\n"
+        "file:///tmp/nul%00byte.png\n"
+        "\n";
+    const std::vector<std::string> paths = parse_file_uri_list(list);
+    CHECK(paths.size() == 2);
+    if (paths.size() == 2) {
+        CHECK(paths[0] == "/tmp/a b.png");
+        CHECK(paths[1] == "/tmp/local.png");
+    }
+    CHECK(parse_file_uri_list("").empty());
 }
 
 void test_natural_less() {
@@ -326,6 +371,14 @@ void test_save_image() {
     CHECK(aether::decode_image(raw.data(), raw.size(), &back2, &err));
     CHECK(pixels_equal(back2, other));
     std::remove(mode_path);
+
+    // A target filename close to NAME_MAX still gets a valid shorter sibling
+    // temp name instead of failing with ENAMETOOLONG.
+    const std::string long_name = std::string(250, 'a') + ".png";
+    err.clear();
+    CHECK(aether::save_image(long_name, src, &err));
+    CHECK(std::filesystem::exists(long_name));
+    std::remove(long_name.c_str());
 }
 
 void test_read_file() {
@@ -497,6 +550,68 @@ void test_exif_orientation() {
             CHECK(p[2] > 150 && p[0] < 100);
         }
     }
+
+#ifdef AETHER_WEBP
+    // WebP EXIF chunk (wrapped in a VP8X container) is parsed and applied.
+    {
+        const Codec* webp = codec_for_extension("webp");
+        CHECK(webp && webp->encode);
+        if (webp && webp->encode) {
+            std::string err;
+            const std::vector<uint8_t> raw = webp->encode(row, &err);
+            CHECK(raw.size() > 12 && std::memcmp(raw.data(), "RIFF", 4) == 0 &&
+                  std::memcmp(raw.data() + 8, "WEBP", 4) == 0);
+            if (raw.size() > 12) {
+                // Wrap the existing image chunks in VP8X with the EXIF flag.
+                std::vector<uint8_t> wp = {'R', 'I', 'F', 'F', 0, 0, 0, 0,
+                                           'W', 'E', 'B', 'P'};
+                std::vector<uint8_t> vp8x;
+                vp8x.insert(vp8x.end(), {'V', 'P', '8', 'X'});
+                vp8x.insert(vp8x.end(), {10, 0, 0, 0}); // RIFF sizes are little-endian
+                vp8x.push_back(0x08); // EXIF present
+                vp8x.push_back(0); vp8x.push_back(0); vp8x.push_back(0);
+                const uint32_t wm1 = static_cast<uint32_t>(row.w - 1);
+                const uint32_t hm1 = static_cast<uint32_t>(row.h - 1);
+                vp8x.insert(vp8x.end(), {static_cast<uint8_t>(wm1),
+                                         static_cast<uint8_t>(wm1 >> 8),
+                                         static_cast<uint8_t>(wm1 >> 16),
+                                         static_cast<uint8_t>(hm1),
+                                         static_cast<uint8_t>(hm1 >> 8),
+                                         static_cast<uint8_t>(hm1 >> 16)});
+                wp.insert(wp.end(), vp8x.begin(), vp8x.end());
+                wp.insert(wp.end(), raw.begin() + 12, raw.end());
+                const std::vector<uint8_t> tiff = tiff_orientation(6);
+                const std::vector<uint8_t> exif = {'E', 'X', 'I', 'F'};
+                wp.insert(wp.end(), exif.begin(), exif.end());
+                const uint32_t tlen = static_cast<uint32_t>(tiff.size());
+                wp.insert(wp.end(), {static_cast<uint8_t>(tlen),
+                                     static_cast<uint8_t>(tlen >> 8),
+                                     static_cast<uint8_t>(tlen >> 16),
+                                     static_cast<uint8_t>(tlen >> 24)});
+                wp.insert(wp.end(), tiff.begin(), tiff.end());
+                if ((tiff.size() & 1u) != 0)
+                    wp.push_back(0);
+                const uint32_t riff_size = static_cast<uint32_t>(wp.size() - 8);
+                wp[4] = static_cast<uint8_t>(riff_size);
+                wp[5] = static_cast<uint8_t>(riff_size >> 8);
+                wp[6] = static_cast<uint8_t>(riff_size >> 16);
+                wp[7] = static_cast<uint8_t>(riff_size >> 24);
+
+                CHECK(exif_orientation(wp.data(), wp.size()) == 6);
+                Image out;
+                err.clear();
+                CHECK(decode_image(wp.data(), wp.size(), &out, &err));
+                CHECK(out.w == 1 && out.h == 2);
+                if (out.w == 1 && out.h == 2) {
+                    get(out, 0, 0, p);
+                    CHECK(p[0] > 150 && p[2] < 100);
+                    get(out, 0, 1, p);
+                    CHECK(p[2] > 150 && p[0] < 100);
+                }
+            }
+        }
+    }
+#endif
 }
 
 void test_trash() {
@@ -540,6 +655,75 @@ void test_trash() {
     err.clear();
     CHECK(!aether::move_to_trash("aether_definitely_missing_src.png", &err));
     CHECK(!err.empty());
+
+    // A same-named file gets a suffixed trash entry without overwriting the
+    // existing payload.
+    {
+        FILE* f = std::fopen(src_path, "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            std::fwrite("second", 1, 6, f);
+            std::fclose(f);
+        }
+    }
+    err.clear();
+    CHECK(aether::move_to_trash(src_path, &err));
+    const fs::path trashed2 = data_home / "Trash" / "files" / "aether_test_trash_src.png.1";
+    CHECK(fs::exists(trashed2));
+    CHECK(fs::exists(trashed));
+    std::vector<uint8_t> second_bytes;
+    CHECK(aether::read_file(trashed2.string(), &second_bytes, &err));
+    CHECK(std::string(second_bytes.begin(), second_bytes.end()) == "second");
+    std::vector<uint8_t> first_bytes;
+    CHECK(aether::read_file(trashed.string(), &first_bytes, &err));
+    CHECK(std::string(first_bytes.begin(), first_bytes.end()) == "trash-me");
+
+    // Existing directory modes are tightened to private permissions.
+    fs::remove_all(data_home);
+    fs::create_directories(data_home / "Trash" / "files");
+    fs::create_directories(data_home / "Trash" / "info");
+    ::chmod((data_home / "Trash").c_str(), 0755);
+    ::chmod((data_home / "Trash" / "files").c_str(), 0755);
+    ::chmod((data_home / "Trash" / "info").c_str(), 0755);
+    {
+        FILE* f = std::fopen(src_path, "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            std::fwrite("mode", 1, 4, f);
+            std::fclose(f);
+        }
+    }
+    err.clear();
+    CHECK(aether::move_to_trash(src_path, &err));
+    struct stat st {};
+    CHECK(::stat((data_home / "Trash").c_str(), &st) == 0 &&
+          (st.st_mode & 07777) == 0700);
+    CHECK(::stat((data_home / "Trash" / "files").c_str(), &st) == 0 &&
+          (st.st_mode & 07777) == 0700);
+    CHECK(::stat((data_home / "Trash" / "info").c_str(), &st) == 0 &&
+          (st.st_mode & 07777) == 0700);
+
+    // A symlinked trash directory is refused and the source stays put.
+    fs::remove_all(data_home);
+    fs::create_directories(data_home);
+    const fs::path elsewhere = fs::absolute("aether_test_trash_elsewhere");
+    fs::remove_all(elsewhere);
+    fs::create_directories(elsewhere);
+    fs::create_directory_symlink(elsewhere, data_home / "Trash");
+    {
+        FILE* f = std::fopen(src_path, "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            std::fwrite("keep", 1, 4, f);
+            std::fclose(f);
+        }
+    }
+    err.clear();
+    CHECK(!aether::move_to_trash(src_path, &err));
+    CHECK(!err.empty());
+    CHECK(fs::exists(src_path));
+    std::remove(src_path);
+    fs::remove_all(elsewhere);
 
     fs::remove_all(data_home);
     if (had_env)
@@ -876,6 +1060,52 @@ void test_apng_and_animation_loader() {
     }
     std::remove(path);
 
+    // An animated PNG carrying EXIF orientation has both its first frame and
+    // later streamed frames oriented consistently.
+    {
+        std::vector<uint8_t> oriented = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+        append_png_chunk(oriented, "IHDR", ihdr);
+        const std::vector<uint8_t> tiff = tiff_orientation(6);
+        append_png_chunk(oriented, "eXIf", tiff);
+        const size_t after_ihdr = 8 + 12 + ihdr.size();
+        oriented.insert(oriented.end(), apng.begin() + after_ihdr, apng.end());
+        const char* opath = "aether_test_anim_oriented.png";
+        {
+            FILE* f = std::fopen(opath, "wb");
+            CHECK(f != nullptr);
+            if (f) {
+                std::fwrite(oriented.data(), 1, oriented.size(), f);
+                std::fclose(f);
+            }
+        }
+        LoadedImage oloaded;
+        err.clear();
+        CHECK(load_image_file(opath, &oloaded, &err));
+        CHECK(oloaded.still.w == 1 && oloaded.still.h == 2);
+        if (oloaded.still.w == 1 && oloaded.still.h == 2) {
+            uint8_t px[4];
+            get(oloaded.still, 0, 0, px);
+            CHECK(px[0] == 255 && px[1] == 0);
+            get(oloaded.still, 0, 1, px);
+            CHECK(px[0] == 255 && px[1] == 0);
+        }
+        CHECK(oloaded.anim != nullptr);
+        if (oloaded.anim) {
+            AnimationFrame second;
+            err.clear();
+            CHECK(oloaded.anim->next(&second, &err));
+            CHECK(second.img.w == 1 && second.img.h == 2);
+            if (second.img.w == 1 && second.img.h == 2) {
+                uint8_t px[4];
+                get(second.img, 0, 0, px);
+                CHECK(px[0] == 255 && px[1] == 0);
+                get(second.img, 0, 1, px);
+                CHECK(px[0] == 0 && px[1] == 255);
+            }
+        }
+        std::remove(opath);
+    }
+
     // A late second IHDR must not shrink the canvas under validated frames.
     std::vector<uint8_t> late_ihdr(apng.begin(), apng.end() - 12); // drop IEND
     std::vector<uint8_t> small_ihdr = ihdr;
@@ -925,6 +1155,43 @@ void test_apng_and_animation_loader() {
 }
 
 #ifdef AETHER_TIFF
+void test_tiff_orientation() {
+    using namespace aether;
+    const char* path = "aether_test_oriented.tiff";
+    TIFF* tif = TIFFOpen(path, "w");
+    CHECK(tif != nullptr);
+    if (!tif)
+        return;
+    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, 2);
+    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, 1);
+    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 4);
+    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
+    TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_RIGHTTOP); // EXIF 6
+    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB);
+    uint16_t extra = EXTRASAMPLE_UNASSALPHA;
+    TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, 1, &extra);
+    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, 1);
+    uint8_t row[8] = {200, 10, 10, 255, 10, 10, 200, 255};
+    CHECK(TIFFWriteScanline(tif, row, 0, 0) >= 0);
+    TIFFClose(tif);
+
+    std::vector<uint8_t> bytes;
+    std::string err;
+    CHECK(read_file(path, &bytes, &err));
+    Image out;
+    CHECK(decode_image(bytes.data(), bytes.size(), &out, &err));
+    CHECK(out.w == 1 && out.h == 2);
+    if (out.w == 1 && out.h == 2) {
+        uint8_t p[4];
+        get(out, 0, 0, p);
+        CHECK(p[0] > 150 && p[2] < 100);
+        get(out, 0, 1, p);
+        CHECK(p[2] > 150 && p[0] < 100);
+    }
+    std::remove(path);
+}
+
 void test_tiff_page_count() {
     using namespace aether;
     const char* path = "aether_test_multipage.tiff";
@@ -1721,6 +1988,8 @@ void test_render_is_opaque() {
 
 int main() {
     test_utf8_decode();
+    test_font_wrap_hard_break();
+    test_uri_list();
     test_natural_less();
     test_rotate_quarters();
     test_build_mips();
@@ -1731,6 +2000,7 @@ int main() {
     test_apng_and_animation_loader();
     test_optional_animations();
 #ifdef AETHER_TIFF
+    test_tiff_orientation();
     test_tiff_page_count();
 #endif
 #ifdef AETHER_WEBP
