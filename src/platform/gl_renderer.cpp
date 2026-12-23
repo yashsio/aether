@@ -460,7 +460,14 @@ bool GlRenderer::upload_texture(Texture* tex, const uint8_t* data, int w, int h)
             delete_texture(*tex);
             return false;
         }
-        tex->tiles.push_back(t);
+        try {
+            tex->tiles.push_back(t);
+        } catch (...) {
+            if (t.id)
+                glDeleteTextures(1, &t.id);
+            delete_texture(*tex);
+            return false;
+        }
         return true;
     }
 
@@ -469,7 +476,16 @@ bool GlRenderer::upload_texture(Texture* tex, const uint8_t* data, int w, int h)
     // untiled image, avoiding visible seams at any zoom or mip level.
     constexpr int kTileChunk = 2048;
     const int inner_cap = std::max(1, std::min(mMaxTex - 2, kTileChunk));
+    const size_t tiles_x = (static_cast<size_t>(w) + inner_cap - 1) / inner_cap;
+    const size_t tiles_y = (static_cast<size_t>(h) + inner_cap - 1) / inner_cap;
+    const size_t tile_count = tiles_x * tiles_y;
+    if (reuse && tex->tiles.size() != tile_count) {
+        delete_texture(*tex);
+        return false;
+    }
     try {
+        if (!reuse)
+            tex->tiles.reserve(tile_count);
         std::vector<uint8_t> buf;
         size_t ti = 0;
         for (int ty = 0; ty < h; ty += inner_cap) {
@@ -529,6 +545,9 @@ bool GlRenderer::upload_texture(Texture* tex, const uint8_t* data, int w, int h)
     } catch (const std::length_error&) {
         delete_texture(*tex);
         return false;
+    } catch (...) {
+        delete_texture(*tex);
+        return false;
     }
     return true;
 }
@@ -551,9 +570,10 @@ bool GlRenderer::image_textures_current(const Frame& f) const {
 bool GlRenderer::sync_image_textures(const Frame& f) {
     if (image_textures_current(f))
         return true;
-    delete_image_textures();
-    if (!f.base || f.base->empty())
+    if (!f.base || f.base->empty()) {
+        delete_image_textures();
         return true;
+    }
     // Upload the CPU-generated premultiplied mip chain instead of calling
     // glGenerateMipmap: GLES2 restricts mipmapped textures to power-of-two
     // dimensions, and filtering straight-alpha level 0 on the GPU would leave
@@ -561,35 +581,51 @@ bool GlRenderer::sync_image_textures(const Frame& f) {
     // and CPU renderers pixel-compatible and supports arbitrary image sizes.
     const size_t mip_count = f.mips ? f.mips->size() : 0;
     const size_t level_count = mip_count + 1;
-    // Keep textures from the previous image where possible; upload_texture
-    // replaces storage only when the dimensions change.
-    while (mLevels.size() > level_count) {
-        delete_texture(mLevels.back());
-        mLevels.pop_back();
-    }
-    mLevels.resize(level_count);
-    if (!upload_texture(&mLevels[0], f.base->px.data(), f.base->w, f.base->h)) {
+    try {
+        // Build the next cache vector before touching textures so an
+        // allocation failure cannot leave uploaded textures half-tracked.
+        std::vector<const uint8_t*> next_mip_data;
+        next_mip_data.reserve(mip_count);
+        for (size_t i = 0; i < mip_count; ++i)
+            next_mip_data.push_back((*f.mips)[i].px.data());
+
+        // Keep textures from the previous image/frame where possible;
+        // upload_texture replaces storage only when dimensions change and
+        // uses glTexSubImage2D for same-size animation frames.
+        while (mLevels.size() > level_count) {
+            delete_texture(mLevels.back());
+            mLevels.pop_back();
+        }
+        mLevels.resize(level_count);
+        if (!upload_texture(&mLevels[0], f.base->px.data(), f.base->w, f.base->h)) {
+            delete_image_textures();
+            mError = "image texture upload failed";
+            return false;
+        }
+        for (size_t i = 0; i < mip_count; ++i) {
+            const Image& mip = (*f.mips)[i];
+            if (!upload_texture(&mLevels[i + 1], mip.px.data(), mip.w, mip.h)) {
+                delete_image_textures();
+                mError = "mip texture upload failed";
+                return false;
+            }
+        }
+        mCachedBase = f.base;
+        mCachedBaseData = f.base->px.data();
+        mCachedBaseW = f.base->w;
+        mCachedBaseH = f.base->h;
+        mCachedMips = f.mips;
+        mCachedMipData = std::move(next_mip_data);
+        return true;
+    } catch (const std::bad_alloc&) {
+        delete_image_textures();
+        mError = "not enough memory for image textures";
+        return false;
+    } catch (...) {
         delete_image_textures();
         mError = "image texture upload failed";
         return false;
     }
-    for (size_t i = 0; i < mip_count; ++i) {
-        const Image& mip = (*f.mips)[i];
-        if (!upload_texture(&mLevels[i + 1], mip.px.data(), mip.w, mip.h)) {
-            delete_image_textures();
-            mError = "mip texture upload failed";
-            return false;
-        }
-    }
-    mCachedBase = f.base;
-    mCachedBaseData = f.base->px.data();
-    mCachedBaseW = f.base->w;
-    mCachedBaseH = f.base->h;
-    mCachedMips = f.mips;
-    mCachedMipData.reserve(mip_count);
-    for (size_t i = 0; i < mip_count; ++i)
-        mCachedMipData.push_back((*f.mips)[i].px.data());
-    return true;
 }
 
 void GlRenderer::draw_quad(float xl, float yt, float xr, float yb, float u_tl,
@@ -694,33 +730,43 @@ void GlRenderer::draw_tiles(const Texture& tex, double origin_x, double origin_y
 }
 
 bool GlRenderer::sync_overlay(const Frame& f) {
-    const int w = f.buf_w, h = f.buf_h;
-    std::string key;
-    key.reserve(f.meta.size() + f.help.size() + f.status.size() + 32);
-    key.append(f.meta);
-    key.push_back('\0');
-    key.append(f.help);
-    key.push_back('\0');
-    key.append(f.status);
-    key.push_back('\0');
-    const double bs = f.buf_scale;
-    key.append(reinterpret_cast<const char*>(&bs), sizeof(bs));
-    key.append(reinterpret_cast<const char*>(&w), sizeof(w));
-    key.append(reinterpret_cast<const char*>(&h), sizeof(h));
-    if (mOverlayKey == key && !mOverlayTex.tiles.empty() && mOverlayTex.w == w &&
-        mOverlayTex.h == h)
-        return true;
+    try {
+        const int w = f.buf_w, h = f.buf_h;
+        std::string key;
+        key.reserve(f.meta.size() + f.help.size() + f.status.size() + 32);
+        key.append(f.meta);
+        key.push_back('\0');
+        key.append(f.help);
+        key.push_back('\0');
+        key.append(f.status);
+        key.push_back('\0');
+        const double bs = f.buf_scale;
+        key.append(reinterpret_cast<const char*>(&bs), sizeof(bs));
+        key.append(reinterpret_cast<const char*>(&w), sizeof(w));
+        key.append(reinterpret_cast<const char*>(&h), sizeof(h));
+        if (mOverlayKey == key && !mOverlayTex.tiles.empty() && mOverlayTex.w == w &&
+            mOverlayTex.h == h)
+            return true;
 
-    if (mOverlayImage.w != w || mOverlayImage.h != h)
-        mOverlayImage = Image::create(w, h);
-    render_overlays_rgba(f, &mOverlayImage);
-    if (!upload_texture(&mOverlayTex, mOverlayImage.px.data(), w, h)) {
+        if (mOverlayImage.w != w || mOverlayImage.h != h)
+            mOverlayImage = Image::create(w, h);
+        render_overlays_rgba(f, &mOverlayImage);
+        if (!upload_texture(&mOverlayTex, mOverlayImage.px.data(), w, h)) {
+            mOverlayKey.clear();
+            mError = "overlay texture upload failed";
+            return false;
+        }
+        mOverlayKey = std::move(key);
+        return true;
+    } catch (const std::bad_alloc&) {
         mOverlayKey.clear();
-        mError = "overlay texture upload failed";
+        mError = "not enough memory for overlay";
+        return false;
+    } catch (...) {
+        mOverlayKey.clear();
+        mError = "overlay render failed";
         return false;
     }
-    mOverlayKey = std::move(key);
-    return true;
 }
 
 bool GlRenderer::render(const Frame& f) {
@@ -805,6 +851,8 @@ bool GlRenderer::read_pixels(std::vector<uint8_t>* out) {
     } catch (const std::bad_alloc&) {
         return false;
     } catch (const std::length_error&) {
+        return false;
+    } catch (...) {
         return false;
     }
     glPixelStorei(GL_PACK_ALIGNMENT, 1);

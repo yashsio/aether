@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 
@@ -45,6 +46,13 @@ public:
     // Scale of a bound output (default 1).
     int output_scale(wl_output* output) const;
 
+    // Called when an output global is removed, after it has been forgotten by
+    // the connection. Used by Window to drop it from its entered-output set.
+    using OutputRemovedCallback = std::function<void(wl_output*)>;
+    void set_output_removed_callback(OutputRemovedCallback cb) {
+        mOutputRemoved = std::move(cb);
+    }
+
 private:
     static void handle_global(void* data, wl_registry* registry, uint32_t name,
                               const char* interface, uint32_t version);
@@ -75,9 +83,12 @@ private:
 
     struct OutputState {
         wl_output* output = nullptr;
+        uint32_t name = 0; // wl_registry global name
+        uint32_t version = 0;
         int scale = 1;
     };
     std::map<wl_output*, OutputState> mOutputs;
+    OutputRemovedCallback mOutputRemoved;
 };
 
 } // namespace aether

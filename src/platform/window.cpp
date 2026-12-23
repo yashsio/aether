@@ -1,6 +1,7 @@
 #include "platform/window.hpp"
 
 #include "platform/connection.hpp"
+#include "image/limits.hpp"
 #include "platform/shm_pool.hpp"
 #ifdef AETHER_GL
 #include "platform/gl_renderer.hpp"
@@ -14,10 +15,27 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 
 namespace aether {
+
+namespace {
+constexpr uint32_t kMaxScale120 = 32u * 120u;
+
+int clamp_buffer_dimension(int logical, double scale) {
+    if (logical <= 0 || !(scale > 0.0) || !std::isfinite(scale))
+        return 1;
+    const double exact = std::ceil(static_cast<double>(logical) * scale - 1e-6);
+    if (!(exact > 1.0))
+        return 1;
+    if (exact >= static_cast<double>(limits::kMaxImageSide))
+        return limits::kMaxImageSide;
+    return static_cast<int>(exact);
+}
+} // namespace
 
 Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) {
     mWakeFd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -40,6 +58,11 @@ Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) 
         handle_surface_preferred_scale, handle_surface_preferred_transform,
     };
     wl_surface_add_listener(mSurface, &surface_listener, this);
+
+    conn.set_output_removed_callback([this](wl_output* output) {
+        if (mEnteredOutputs.erase(output) > 0)
+            recompute_scale();
+    });
 
     if (conn.fractional_scale_manager() && conn.viewporter()) {
         mFractionalScale = wp_fractional_scale_manager_v1_get_fractional_scale(
@@ -75,6 +98,7 @@ Window::Window(Connection& conn, Events* events) : mConn(conn), mEvents(events) 
 }
 
 Window::~Window() {
+    mConn.set_output_removed_callback(nullptr);
 #ifdef AETHER_GL
     mGl.reset();
 #endif
@@ -133,13 +157,11 @@ bool Window::flush() {
 }
 
 int Window::buffer_width() const {
-    const double exact = buffer_scale_exact();
-    return std::max(1, static_cast<int>(std::ceil(mWidth * exact - 1e-6)));
+    return clamp_buffer_dimension(mWidth, buffer_scale_exact());
 }
 
 int Window::buffer_height() const {
-    const double exact = buffer_scale_exact();
-    return std::max(1, static_cast<int>(std::ceil(mHeight * exact - 1e-6)));
+    return clamp_buffer_dimension(mHeight, buffer_scale_exact());
 }
 
 void Window::configure_surface_scale() {
@@ -162,19 +184,41 @@ bool Window::render(const Frame& frame) {
 #ifdef AETHER_GL
     if (!mGlTried) {
         mGlTried = true;
-        mGl = std::make_unique<GlRenderer>(mConn.display(), mSurface, bw, bh);
-        if (!mGl->ok()) {
-            std::fprintf(stderr, "aether: EGL/GLES2 unavailable (%s); using wl_shm\n",
-                         mGl->error().c_str());
+        try {
+            mGl = std::make_unique<GlRenderer>(mConn.display(), mSurface, bw, bh);
+            if (!mGl->ok()) {
+                std::fprintf(stderr, "aether: EGL/GLES2 unavailable (%s); using wl_shm\n",
+                             mGl->error().c_str());
+                mGl.reset();
+            }
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "aether: GLES2 initialization failed (%s); using wl_shm\n",
+                         e.what());
+            mGl.reset();
+        } catch (...) {
+            std::fprintf(stderr, "aether: GLES2 initialization failed; using wl_shm\n");
             mGl.reset();
         }
     }
     if (mGl) {
         configure_surface_scale();
-        if (mGl->render(frame))
+        bool gl_ok = false;
+        bool gl_threw = false;
+        try {
+            gl_ok = mGl->render(frame);
+        } catch (const std::exception& e) {
+            gl_threw = true;
+            std::fprintf(stderr, "aether: GLES2 render failed (%s); falling back to wl_shm\n",
+                         e.what());
+        } catch (...) {
+            gl_threw = true;
+            std::fprintf(stderr, "aether: GLES2 render failed; falling back to wl_shm\n");
+        }
+        if (gl_ok)
             return true;
-        std::fprintf(stderr, "aether: GLES2 render failed (%s); falling back to wl_shm\n",
-                     mGl->error().c_str());
+        if (!gl_threw)
+            std::fprintf(stderr, "aether: GLES2 render failed (%s); falling back to wl_shm\n",
+                         mGl->error().c_str());
         mGl.reset();
     }
 #endif
@@ -197,7 +241,12 @@ bool Window::render(const Frame& frame) {
     if (!slot)
         return false;
 
-    render_frame(frame, slot->data);
+    try {
+        render_frame(frame, slot->data);
+    } catch (...) {
+        slot->busy = false;
+        return false;
+    }
 
     configure_surface_scale();
     wl_surface_attach(mSurface, slot->buffer, 0, 0);
@@ -290,7 +339,7 @@ void Window::handle_surface_leave(void* data, wl_surface*, wl_output* output) {
 
 void Window::handle_surface_preferred_scale(void* data, wl_surface*, int32_t scale) {
     auto* self = static_cast<Window*>(data);
-    scale = std::max(1, scale);
+    scale = std::clamp(scale, 1, 32);
     if (scale != self->mScale) {
         self->mScale = scale;
         // The fractional-scale event is authoritative once it arrives; the
@@ -310,6 +359,7 @@ void Window::handle_fractional_scale(void* data, wp_fractional_scale_v1*,
     auto* self = static_cast<Window*>(data);
     if (!self->mFractional || scale_120ths == 0)
         return;
+    scale_120ths = std::min(scale_120ths, kMaxScale120);
     self->mHaveFracScale = true;
     if (scale_120ths == self->mFracScale)
         return;

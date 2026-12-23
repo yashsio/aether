@@ -15,6 +15,9 @@ class Window;
 class Dnd {
 public:
     Dnd(Connection& conn, Events& events, Window& window);
+    ~Dnd();
+    Dnd(const Dnd&) = delete;
+    Dnd& operator=(const Dnd&) = delete;
 
 private:
     // wl_data_device_manager / wl_data_device
