@@ -925,8 +925,12 @@ void App::on_key(Key key, unsigned mods) {
 }
 
 void App::on_paths_dropped(const std::vector<std::string>& paths) {
-    if (!paths.empty())
-        load_files(paths);
+    if (paths.empty())
+        return;
+    if (load_files(paths)) {
+        mShowHelp = false;
+        mHost.invalidate();
+    }
 }
 
 void App::on_pinch_begin(double, double) {

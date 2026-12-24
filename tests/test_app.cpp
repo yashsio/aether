@@ -420,7 +420,10 @@ void test_paths_dropped_multiple() {
     const std::string p1 = make_png("aether_app_drop1.png", solid(2, 1, 255, 0, 0));
     const std::string p2 = make_png("aether_app_drop2.png", solid(2, 1, 0, 255, 0));
     const std::string p3 = make_png("aether_app_drop3.png", solid(2, 1, 0, 0, 255));
+    app.show_help_overlay();
+    CHECK(!app.frame(host.width(), host.height()).help.empty());
     app.on_paths_dropped({p1, p2, p3});
+    CHECK(app.frame(host.width(), host.height()).help.empty());
     CHECK(wait_idle(app, host));
     CHECK(app.files().size() == 3);
     CHECK(host.mTitle.find("aether_app_drop1.png") != std::string::npos);
