@@ -8,12 +8,14 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <string>
 
 #include <linux/input-event-codes.h>
@@ -26,6 +28,19 @@ namespace {
 // Qt convention for wheel deltas: positive = away from the user.
 // One line to flip if a touchpad pan direction ever feels wrong.
 constexpr double kScrollSign = -1.0;
+constexpr uint32_t kMaxKeymapBytes = 1u << 20;
+
+int32_t negate_axis(int32_t v) {
+    const int64_t n = -static_cast<int64_t>(v);
+    return static_cast<int32_t>(std::clamp<int64_t>(
+        n, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()));
+}
+
+void saturating_add(int32_t* acc, int32_t v) {
+    const int64_t sum = static_cast<int64_t>(*acc) + static_cast<int64_t>(v);
+    *acc = static_cast<int32_t>(std::clamp<int64_t>(
+        sum, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()));
+}
 
 int64_t mono_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -220,11 +235,11 @@ void Input::handle_pointer_axis_stop(void*, wl_pointer*, uint32_t, uint32_t) {}
 void Input::handle_pointer_axis_discrete(void* data, wl_pointer*, uint32_t axis,
                                          int32_t discrete) {
     auto* self = static_cast<Input*>(data);
-    const int32_t v = static_cast<int32_t>(kScrollSign * discrete);
+    const int32_t v = negate_axis(discrete);
     if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
-        self->mDiscreteY += v;
+        saturating_add(&self->mDiscreteY, v);
     else
-        self->mDiscreteX += v;
+        saturating_add(&self->mDiscreteX, v);
     self->mHasDiscrete = true;
     self->mScrollPending = true;
 }
@@ -232,11 +247,11 @@ void Input::handle_pointer_axis_discrete(void* data, wl_pointer*, uint32_t axis,
 void Input::handle_pointer_axis_value120(void* data, wl_pointer*, uint32_t axis,
                                          int32_t value120) {
     auto* self = static_cast<Input*>(data);
-    const int32_t v = static_cast<int32_t>(kScrollSign * value120);
+    const int32_t v = negate_axis(value120);
     if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
-        self->mWheelY += v;
+        saturating_add(&self->mWheelY, v);
     else
-        self->mWheelX += v;
+        saturating_add(&self->mWheelX, v);
     self->mHasWheel = true;
     self->mScrollPending = true;
 }
@@ -297,12 +312,12 @@ void Input::flush_scroll() {
 
 void Input::deliver_scroll_immediate() {
     // wl_pointer < 5: no frame events and no value120; raw pixel deltas only.
-    if (mAccX == 0.0 && mAccY == 0.0)
-        return;
+    const bool has_delta = mAccX != 0.0 || mAccY != 0.0;
     const double dx = mAccX, dy = mAccY;
     mAccX = mAccY = 0;
     mScrollPending = false;
-    mEvents.on_scroll(is_ctrl_down(mXkbState), true, dx, dy);
+    if (has_delta)
+        mEvents.on_scroll(is_ctrl_down(mXkbState), true, dx, dy);
 }
 
 // --- keyboard --------------------------------------------------------------
@@ -310,24 +325,43 @@ void Input::deliver_scroll_immediate() {
 void Input::handle_keymap(void* data, wl_keyboard*, uint32_t format, int32_t fd,
                           uint32_t size) {
     auto* self = static_cast<Input*>(data);
-    if (format != XKB_KEYMAP_FORMAT_TEXT_V1) {
+    if (format != XKB_KEYMAP_FORMAT_TEXT_V1 || size == 0 || size > kMaxKeymapBytes ||
+        !self->mXkbContext) {
         close(fd);
         return;
     }
-    void* map = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    struct stat fd_stat {};
+    if (::fstat(fd, &fd_stat) != 0 || !S_ISREG(fd_stat.st_mode) ||
+        fd_stat.st_size < static_cast<off_t>(size)) {
+        close(fd);
+        return;
+    }
+    void* map = mmap(nullptr, static_cast<size_t>(size), PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (map == MAP_FAILED)
         return;
-    std::string text(static_cast<const char*>(map), size);
-    munmap(map, size);
+    std::string text;
+    try {
+        text.assign(static_cast<const char*>(map), static_cast<size_t>(size));
+    } catch (...) {
+        munmap(map, static_cast<size_t>(size));
+        return;
+    }
+    munmap(map, static_cast<size_t>(size));
     while (!text.empty() && text.back() == '\0')
         text.pop_back();
+    if (text.empty())
+        return;
 
     xkb_keymap* keymap = xkb_keymap_new_from_string(
         self->mXkbContext, text.c_str(), XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
     if (!keymap)
         return;
     xkb_state* state = xkb_state_new(keymap);
+    if (!state) {
+        xkb_keymap_unref(keymap);
+        return;
+    }
     if (self->mXkbState)
         xkb_state_unref(self->mXkbState);
     if (self->mXkbKeymap)

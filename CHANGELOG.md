@@ -2,6 +2,23 @@
 
 Nothing yet.
 
+## [1.0.1] - 2026-12-23
+
+### Fixed
+
+- Hardened Wayland output hotplug handling, drag-and-drop teardown and URI
+  parsing, compositor keymap handling, buffer size clamping, cursor sizing, and
+  GL texture reuse.
+- Hardened image decoders and error paths against malformed files, allocation
+  failures, and C-boundary exceptions; added WebP and streamed animation EXIF
+  orientation handling and TIFF orientation support.
+- Preserved animated and multi-page images when saving a rotation, rejected
+  stale rotation saves during navigation, and hardened trash directory checks
+  and no-replace moves.
+- Preserved ownership and extended attributes on atomic saves, supported
+  target names near `NAME_MAX`, corrected scroll documentation, and fixed
+  hard-wrapped text layout.
+
 ## [1.0.0] - 2026-12-21
 
 First stable release. Aether is a minimal, hermetic Wayland-native
@@ -96,5 +113,6 @@ image viewer with a CPU `wl_shm` renderer and an optional EGL/GLES2 backend.
 - Decoder inputs are bounded before allocation, and the decode paths are
   exercised by sanitizers, static analysis, valgrind and libFuzzer.
 
-[Unreleased]: https://github.com/yashsio/aether/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/yashsio/aether/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/yashsio/aether/releases/tag/v1.0.1
 [1.0.0]: https://github.com/yashsio/aether/releases/tag/v1.0.0

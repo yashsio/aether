@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <new>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -64,59 +65,60 @@ bool looks_like_svg(const uint8_t* data, size_t size) {
 
 Image rasterize_svg_impl(const uint8_t* data, size_t size, double zoom,
                          std::string* err) {
-    if (!looks_like_svg(data, size))
+    if (!data || size == 0 || !looks_like_svg(data, size))
         return {};
+    try {
 #ifdef AETHER_RSVG
-    // Prefer the full system SVG renderer; the built-in nanosvg path stays
-    // available as a fallback for documents librsvg rejects.
-    Image rsvg_img;
-    std::string rsvg_err;
-    if (rasterize_svg_rsvg(data, size, zoom, &rsvg_img, &rsvg_err) && !rsvg_img.empty())
-        return rsvg_img;
+        // Prefer the full system SVG renderer; the built-in nanosvg path stays
+        // available as a fallback for documents librsvg rejects.
+        Image rsvg_img;
+        std::string rsvg_err;
+        if (rasterize_svg_rsvg(data, size, zoom, &rsvg_img, &rsvg_err) &&
+            !rsvg_img.empty())
+            return rsvg_img;
 #endif
 
-    // nsvgParse() mutates its input and requires a NUL terminator.
-    std::vector<char> text(data, data + size);
-    text.push_back('\0');
+        // nsvgParse() mutates its input and requires a NUL terminator.
+        std::vector<char> text(data, data + size);
+        text.push_back('\0');
 
-    NSVGimage* parsed = nsvgParse(text.data(), "px", 96.0f);
-    if (!parsed) {
-        if (err && err->empty())
-            *err = "invalid svg";
-        return {};
-    }
-    const std::unique_ptr<NSVGimage, void (*)(NSVGimage*)> svg(parsed, nsvgDelete);
+        NSVGimage* parsed = nsvgParse(text.data(), "px", 96.0f);
+        if (!parsed) {
+            if (err && err->empty())
+                *err = "invalid svg";
+            return {};
+        }
+        const std::unique_ptr<NSVGimage, void (*)(NSVGimage*)> svg(parsed, nsvgDelete);
 
-    double fw = svg->width;
-    double fh = svg->height;
-    if (!(fw > 0.0) || !(fh > 0.0) || !std::isfinite(fw) || !std::isfinite(fh))
-        fw = fh = 512.0; // no usable size or viewBox: pick a sane default
+        double fw = svg->width;
+        double fh = svg->height;
+        if (!(fw > 0.0) || !(fh > 0.0) || !std::isfinite(fw) || !std::isfinite(fh))
+            fw = fh = 512.0; // no usable size or viewBox: pick a sane default
 
-    if (!(zoom > 0.0) || !std::isfinite(zoom))
-        zoom = 1.0;
-    const double scale = std::min(zoom, kMaxSvgSide / std::max(fw, fh));
-    const auto dim = [](double v) {
-        return std::max(1, static_cast<int>(std::min(kMaxSvgSide, std::ceil(v))));
-    };
-    const int w = dim(fw * scale);
-    const int h = dim(fh * scale);
+        if (!(zoom > 0.0) || !std::isfinite(zoom))
+            zoom = 1.0;
+        const double scale = std::min(zoom, kMaxSvgSide / std::max(fw, fh));
+        const auto dim = [](double v) {
+            return std::max(1, static_cast<int>(std::min(kMaxSvgSide, std::ceil(v))));
+        };
+        const int w = dim(fw * scale);
+        const int h = dim(fh * scale);
 
-    NSVGrasterizer* rast = nsvgCreateRasterizer();
-    if (!rast) {
-        if (err && err->empty())
-            *err = "svg rasterizer init failed";
-        return {};
-    }
-    const std::unique_ptr<NSVGrasterizer, void (*)(NSVGrasterizer*)> guard(
-        rast, nsvgDeleteRasterizer);
+        NSVGrasterizer* rast = nsvgCreateRasterizer();
+        if (!rast) {
+            if (err && err->empty())
+                *err = "svg rasterizer init failed";
+            return {};
+        }
+        const std::unique_ptr<NSVGrasterizer, void (*)(NSVGrasterizer*)> guard(
+            rast, nsvgDeleteRasterizer);
 
-    std::string reason;
-    if (!check_dimensions(w, h, limits::kMaxImagePixels, &reason, "SVG image")) {
-        if (err)
-            *err = reason;
-        return {};
-    }
-    try {
+        std::string reason;
+        if (!check_dimensions(w, h, limits::kMaxImagePixels, &reason, "SVG image")) {
+            if (err)
+                *err = reason;
+            return {};
+        }
         Image img = Image::create(w, h);
         nsvgRasterize(rast, svg.get(), 0.0f, 0.0f, static_cast<float>(scale), img.px.data(),
                       w, h, w * 4);
@@ -124,6 +126,18 @@ Image rasterize_svg_impl(const uint8_t* data, size_t size, double zoom,
     } catch (const std::bad_alloc&) {
         if (err)
             *err = "not enough memory to rasterize SVG";
+        return {};
+    } catch (const std::length_error&) {
+        if (err)
+            *err = "SVG is too large to rasterize";
+        return {};
+    } catch (const std::exception& e) {
+        if (err)
+            *err = e.what();
+        return {};
+    } catch (...) {
+        if (err)
+            *err = "could not rasterize SVG";
         return {};
     }
 }

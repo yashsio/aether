@@ -224,6 +224,12 @@ void test_double_click_proximity_and_zoom() {
     app.on_scroll(true, false, 0, 240);
     CHECK(app.scale() > fit_scale);
     CHECK(!app.fit_mode());
+    // Plain wheel detents zoom too (only touchpad pixel deltas pan).
+    app.on_key(Key::F, 0);
+    const double fit_scale0 = app.scale();
+    app.on_scroll(false, false, 0, 240);
+    CHECK(app.scale() > fit_scale0);
+    CHECK(!app.fit_mode());
     // Fit key returns to fit mode; 1 resets to 1:1.
     app.on_key(Key::F, 0);
     CHECK(app.fit_mode());
@@ -236,10 +242,18 @@ void test_double_click_proximity_and_zoom() {
     app.on_key(Key::ZoomIn, 0);
     app.on_key(Key::ZoomIn, 0);
     const double scale = app.scale();
+    const double off_before = app.offset_x();
+    app.on_scroll(false, true, 20, 10); // touchpad/two-finger pan
+    CHECK(app.scale() == scale);
+    CHECK(app.offset_x() != off_before);
+    app.on_key(Key::F, 0);
+    app.on_key(Key::ZoomIn, 0);
+    app.on_key(Key::ZoomIn, 0);
+    const double scale2 = app.scale();
     app.on_pointer_press(100, 20, 20);
     app.on_pointer_motion(60, 50, 100);
     app.on_pointer_release(100);
-    CHECK(app.scale() == scale);
+    CHECK(app.scale() == scale2);
     CHECK(!app.fit_mode());
     app.on_key(Key::Zero, 0);
     CHECK(app.scale() == 1.0);
@@ -400,6 +414,64 @@ void test_save_rotation_preserves_animation() {
     std::remove(sibling.c_str());
 }
 
+void test_paths_dropped_multiple() {
+    FakeHost host;
+    App app(host);
+    const std::string p1 = make_png("aether_app_drop1.png", solid(2, 1, 255, 0, 0));
+    const std::string p2 = make_png("aether_app_drop2.png", solid(2, 1, 0, 255, 0));
+    const std::string p3 = make_png("aether_app_drop3.png", solid(2, 1, 0, 0, 255));
+    app.show_help_overlay();
+    CHECK(!app.frame(host.width(), host.height()).help.empty());
+    app.on_paths_dropped({p1, p2, p3});
+    CHECK(app.frame(host.width(), host.height()).help.empty());
+    CHECK(wait_idle(app, host));
+    CHECK(app.files().size() == 3);
+    CHECK(host.mTitle.find("aether_app_drop1.png") != std::string::npos);
+    app.on_key(Key::Space, 0);
+    CHECK(wait_idle(app, host));
+    CHECK(host.mTitle.find("aether_app_drop2.png") != std::string::npos);
+
+    // Dropping a single path opens its containing folder and displays it.
+    app.on_paths_dropped({p3});
+    CHECK(wait_idle(app, host));
+    CHECK(host.mTitle.find("aether_app_drop3.png") != std::string::npos);
+    std::remove(p1.c_str());
+    std::remove(p2.c_str());
+    std::remove(p3.c_str());
+}
+
+void test_save_rotation_ignores_stale_loaded_state() {
+    FakeHost host;
+    App app(host);
+    const std::string path_a = make_png("aether_app_stale_a.png", solid(2, 1, 255, 0, 0));
+    CHECK(app.load_file(path_a));
+    CHECK(wait_idle(app, host));
+
+    // Create B only after A is loaded so it cannot already be cached.
+    const std::string path_b = make_png("aether_app_stale_b.png", solid(2, 1, 0, 255, 0));
+    std::vector<uint8_t> before;
+    std::string err;
+    CHECK(read_file(path_b, &before, &err));
+
+    // Request B but do not deliver its completion yet: mLoaded still refers
+    // to A while the current path is B.
+    CHECK(app.load_file(path_b));
+    CHECK(app.has_pending_load());
+    app.on_key(Key::R, MOD_CTRL);
+    app.on_key(Key::S, MOD_CTRL);
+
+    const Frame frame = app.frame(host.width(), host.height());
+    CHECK(frame.status.find("still loading") != std::string::npos);
+    std::vector<uint8_t> after;
+    CHECK(read_file(path_b, &after, &err));
+    CHECK(after == before);
+    CHECK(!std::filesystem::exists("aether_app_stale_b.rotated.png"));
+
+    CHECK(wait_idle(app, host));
+    std::remove(path_a.c_str());
+    std::remove(path_b.c_str());
+}
+
 void test_f_key_toggles_fit() {
     FakeHost host;
     App app(host);
@@ -530,6 +602,8 @@ int main() {
     test_streaming_animation_in_app();
     test_rotation_keys();
     test_save_rotation_preserves_animation();
+    test_paths_dropped_multiple();
+    test_save_rotation_ignores_stale_loaded_state();
     test_f_key_toggles_fit();
     test_resize_clamps_offsets();
     test_directory_argument();

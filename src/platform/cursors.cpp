@@ -5,6 +5,8 @@
 #include <wayland-cursor.h>
 
 #include <algorithm>
+#include <cerrno>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 
@@ -22,16 +24,22 @@ Cursors::~Cursors() {
 }
 
 bool Cursors::ensure_theme(int scale) {
-    scale = std::max(1, scale);
+    scale = std::clamp(scale, 1, 32);
     if (mTheme && mThemeScale == scale)
         return true;
     const char* theme = std::getenv("XCURSOR_THEME");
     const char* size_env = std::getenv("XCURSOR_SIZE");
-    int size = size_env && *size_env ? std::atoi(size_env) : 24;
-    if (size <= 0)
-        size = 24;
+    int size = 24;
+    if (size_env && *size_env) {
+        errno = 0;
+        char* end = nullptr;
+        const long parsed = std::strtol(size_env, &end, 10);
+        if (errno == 0 && end != size_env && parsed > 0)
+            size = static_cast<int>(std::min<long>(parsed, 256));
+    }
+    const int pixel_size = std::min(4096, size * scale);
     wl_cursor_theme* next =
-        wl_cursor_theme_load(theme && *theme ? theme : nullptr, size * scale, mConn.shm());
+        wl_cursor_theme_load(theme && *theme ? theme : nullptr, pixel_size, mConn.shm());
     if (!next)
         return false;
     // Rebuilding the theme invalidates the old theme buffers, so drop the

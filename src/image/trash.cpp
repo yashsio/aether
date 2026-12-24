@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <pwd.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -13,6 +14,10 @@
 #include <string>
 
 namespace fs = std::filesystem;
+
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE 1
+#endif
 
 namespace aether {
 
@@ -26,18 +31,77 @@ std::string home_dir() {
     return {};
 }
 
-bool ensure_dir(const fs::path& p, std::string* err) {
-    std::error_code ec;
-    if (fs::is_directory(p, ec))
-        return true;
-    fs::create_directories(p, ec);
-    if (ec) {
+// Ensure `p` is a real directory owned by the current user with private
+// permissions. Existing directories are tightened when the owner is correct
+// and refused otherwise, so another user's symlink or directory is never
+// used for trash storage.
+bool ensure_owned_dir(const fs::path& p, bool create_parents, std::string* err) {
+    const auto fail = [&](const std::string& why) {
         if (err)
-            *err = "cannot create " + p.string() + ": " + ec.message();
+            *err = why;
         return false;
+    };
+
+    struct stat st {};
+    if (::lstat(p.c_str(), &st) != 0) {
+        if (errno != ENOENT)
+            return fail("cannot access " + p.string() + ": " + std::strerror(errno));
+        if (create_parents) {
+            const fs::path parent = p.parent_path();
+            if (!parent.empty()) {
+                std::error_code ec;
+                fs::create_directories(parent, ec);
+                if (ec)
+                    return fail("cannot create " + parent.string() + ": " + ec.message());
+            }
+        }
+        if (::mkdir(p.c_str(), 0700) != 0 && errno != EEXIST)
+            return fail("cannot create " + p.string() + ": " + std::strerror(errno));
+        if (::lstat(p.c_str(), &st) != 0)
+            return fail("cannot access " + p.string() + ": " + std::strerror(errno));
     }
-    // Trash contents should stay private to the user even if the umask is lax.
-    ::chmod(p.c_str(), 0700);
+    if (S_ISLNK(st.st_mode))
+        return fail(p.string() + " is a symbolic link");
+    if (!S_ISDIR(st.st_mode))
+        return fail(p.string() + " is not a directory");
+    if (st.st_uid != ::geteuid())
+        return fail(p.string() + " is not owned by the current user");
+
+    // Validate and tighten permissions through the opened directory
+    // descriptor, never through a path that could have been swapped for a
+    // symlink between lstat() and chmod().
+    const int fd = ::open(p.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return fail("cannot open " + p.string() + ": " + std::strerror(errno));
+    struct stat verified {};
+    if (::fstat(fd, &verified) != 0) {
+        const int saved = errno;
+        ::close(fd);
+        return fail("cannot access " + p.string() + ": " + std::strerror(saved));
+    }
+    if (!S_ISDIR(verified.st_mode) || verified.st_uid != ::geteuid()) {
+        ::close(fd);
+        return fail(p.string() + " is not a private directory owned by the current user");
+    }
+    if ((verified.st_mode & 07777) != 0700) {
+        if (::fchmod(fd, 0700) != 0) {
+            const int saved = errno;
+            ::close(fd);
+            return fail("cannot secure permissions on " + p.string() + ": " +
+                        std::strerror(saved));
+        }
+        if (::fstat(fd, &verified) != 0) {
+            const int saved = errno;
+            ::close(fd);
+            return fail("cannot verify permissions on " + p.string() + ": " +
+                        std::strerror(saved));
+        }
+    }
+    const bool ok = S_ISDIR(verified.st_mode) && verified.st_uid == ::geteuid() &&
+                    (verified.st_mode & 07777) == 0700;
+    ::close(fd);
+    if (!ok)
+        return fail("trash directory " + p.string() + " changed while validating");
     return true;
 }
 
@@ -67,6 +131,7 @@ bool same_device(const fs::path& a, const fs::path& b) {
 }
 
 struct TrashDir {
+    fs::path root;
     fs::path files;
     fs::path info;
 };
@@ -77,13 +142,71 @@ struct TrashDir {
 // walking up while st_dev stays the same.
 TrashDir topdir_trash(const fs::path& top) {
     const std::string uid = std::to_string(::getuid());
-    fs::path dir = top / (".Trash-" + uid);
+    fs::path root = top / (".Trash-" + uid);
     struct stat st {};
     if (::lstat((top / ".Trash").c_str(), &st) == 0 && S_ISDIR(st.st_mode) &&
         (st.st_mode & S_ISVTX) != 0 && (st.st_mode & S_IWOTH) != 0) {
-        dir = top / ".Trash" / uid;
+        root = top / ".Trash" / uid;
     }
-    return {dir / "files", dir / "info"};
+    return {root, root / "files", root / "info"};
+}
+
+bool ensure_trash_dirs(const TrashDir& trash, bool create_parents, std::string* err) {
+    if (!ensure_owned_dir(trash.root, create_parents, err))
+        return false;
+    if (!ensure_owned_dir(trash.files, false, err))
+        return false;
+    return ensure_owned_dir(trash.info, false, err);
+}
+
+// Move without ever replacing an existing destination (the name check above
+// can race with another process). Uses renameat2(RENAME_NOREPLACE) where
+// available, otherwise an atomic link-then-unlink.
+bool rename_no_replace(const fs::path& src, const fs::path& dst, int* out_errno) {
+#ifdef SYS_renameat2
+    if (::syscall(SYS_renameat2, AT_FDCWD, src.c_str(), AT_FDCWD, dst.c_str(),
+                  RENAME_NOREPLACE) == 0)
+        return true;
+    const int e = errno;
+    if (e != ENOSYS && e != EINVAL && e != ENOTSUP && e != EOPNOTSUPP) {
+        *out_errno = e;
+        return false;
+    }
+#endif
+    if (::link(src.c_str(), dst.c_str()) == 0) {
+        if (::unlink(src.c_str()) == 0)
+            return true;
+        const int saved = errno;
+        ::unlink(dst.c_str());
+        *out_errno = saved;
+        return false;
+    }
+    const int link_err = errno;
+    if (link_err == EEXIST) {
+        *out_errno = EEXIST;
+        return false;
+    }
+    // Some filesystems do not support hard links. Fall back to a final
+    // existence check plus rename there; the destination name was already
+    // chosen to be unused and must not exist.
+    if (link_err != EPERM && link_err != EOPNOTSUPP && link_err != ENOTSUP) {
+        *out_errno = link_err;
+        return false;
+    }
+    struct stat st {};
+    if (::lstat(dst.c_str(), &st) == 0) {
+        *out_errno = EEXIST;
+        return false;
+    }
+    if (errno != ENOENT) {
+        *out_errno = errno;
+        return false;
+    }
+    if (::rename(src.c_str(), dst.c_str()) != 0) {
+        *out_errno = errno;
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -116,9 +239,9 @@ bool move_to_trash(const std::string& path, std::string* err) {
         data_home = (fs::path(home) / ".local" / "share").string();
     }
 
-    TrashDir trash{(fs::path(data_home) / "Trash" / "files"),
-                   (fs::path(data_home) / "Trash" / "info")};
-    if (!ensure_dir(trash.files, err) || !ensure_dir(trash.info, err))
+    const fs::path xdg_trash = fs::path(data_home) / "Trash";
+    TrashDir trash{xdg_trash, xdg_trash / "files", xdg_trash / "info"};
+    if (!ensure_trash_dirs(trash, true, err))
         return false;
 
     if (!same_device(src, trash.files)) {
@@ -138,10 +261,11 @@ bool move_to_trash(const std::string& path, std::string* err) {
             return cur;
         }();
         TrashDir td = topdir_trash(top);
-        if (!ensure_dir(td.files, nullptr) || !ensure_dir(td.info, nullptr) ||
-            !same_device(src, td.files)) {
+        std::string td_err;
+        if (!ensure_trash_dirs(td, false, &td_err) || !same_device(src, td.files)) {
             if (err)
-                *err = "no writable trash on this filesystem";
+                *err = "no writable trash on this filesystem" +
+                       (td_err.empty() ? std::string() : ": " + td_err);
             return false;
         }
         trash = td;
@@ -187,31 +311,35 @@ bool move_to_trash(const std::string& path, std::string* err) {
                              "\nDeletionDate=" + date + "\n";
 
     bool write_ok = true;
+    int write_errno = 0;
     size_t written = 0;
     while (written < info.size()) {
         const ssize_t n = ::write(fd, info.data() + written, info.size() - written);
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0) {
+            write_errno = n < 0 ? errno : EIO;
             write_ok = false;
             break;
         }
         written += static_cast<size_t>(n);
     }
-    if (::close(fd) != 0)
+    if (::close(fd) != 0 && write_ok) {
+        write_errno = errno;
         write_ok = false;
+    }
     if (!write_ok) {
         ::unlink(info_path.c_str());
         if (err)
-            *err = "cannot write trash info: " + std::string(std::strerror(errno));
+            *err = "cannot write trash info: " + std::string(std::strerror(write_errno));
         return false;
     }
 
-    if (::rename(src.c_str(), dest.c_str()) != 0) {
-        const int saved = errno;
+    int move_errno = 0;
+    if (!rename_no_replace(src, dest, &move_errno)) {
         ::unlink(info_path.c_str());
         if (err)
-            *err = std::string("cannot move to trash: ") + std::strerror(saved);
+            *err = std::string("cannot move to trash: ") + std::strerror(move_errno);
         return false;
     }
     return true;

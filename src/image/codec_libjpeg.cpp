@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -50,7 +51,11 @@ Image decode_jpeg(const uint8_t* data, size_t size, std::string* err) {
     JpegError jerr{};
     cinfo.err = jpeg_std_error(&jerr.pub);
     jerr.pub.error_exit = jpeg_error_exit;
-    auto* bufs = new ReadBuffers();
+    auto* bufs = new (std::nothrow) ReadBuffers();
+    if (!bufs) {
+        set_error(err, "not enough memory to decode JPEG image");
+        return {};
+    }
     if (setjmp(jerr.jump)) {
         std::free(bufs->rgba);
         std::free(bufs->row);
@@ -158,10 +163,21 @@ Image decode_jpeg(const uint8_t* data, size_t size, std::string* err) {
         delete bufs;
         set_error(err, "not enough memory to decode JPEG image");
         return {};
+    } catch (const std::length_error&) {
+        std::free(bufs->rgba);
+        delete bufs;
+        set_error(err, "JPEG image is too large to decode");
+        return {};
+    } catch (const std::exception& e) {
+        std::free(bufs->rgba);
+        delete bufs;
+        set_error(err, e.what());
+        return {};
     } catch (...) {
         std::free(bufs->rgba);
         delete bufs;
-        throw;
+        set_error(err, "jpeg decode failed");
+        return {};
     }
 }
 
@@ -179,7 +195,11 @@ std::vector<uint8_t> encode_jpeg(const Image& img, std::string* err) {
     JpegError jerr{};
     cinfo.err = jpeg_std_error(&jerr.pub);
     jerr.pub.error_exit = jpeg_error_exit;
-    auto* bufs = new WriteBuffers();
+    auto* bufs = new (std::nothrow) WriteBuffers();
+    if (!bufs) {
+        set_error(err, "not enough memory to encode JPEG image");
+        return {};
+    }
     unsigned long outsize = 0;
     if (setjmp(jerr.jump)) {
         std::free(bufs->rgb);
@@ -242,11 +262,27 @@ std::vector<uint8_t> encode_jpeg(const Image& img, std::string* err) {
 
     std::vector<uint8_t> out;
     try {
-        out.assign(bufs->out, bufs->out + outsize);
+        if (outsize > 0 && bufs->out)
+            out.assign(bufs->out, bufs->out + outsize);
     } catch (const std::bad_alloc&) {
         std::free(bufs->out);
         delete bufs;
         set_error(err, "not enough memory to encode JPEG image");
+        return {};
+    } catch (const std::length_error&) {
+        std::free(bufs->out);
+        delete bufs;
+        set_error(err, "JPEG image is too large to encode");
+        return {};
+    } catch (const std::exception& e) {
+        std::free(bufs->out);
+        delete bufs;
+        set_error(err, e.what());
+        return {};
+    } catch (...) {
+        std::free(bufs->out);
+        delete bufs;
+        set_error(err, "jpeg encode failed");
         return {};
     }
     std::free(bufs->out);

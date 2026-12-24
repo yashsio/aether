@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -15,12 +16,35 @@ namespace aether {
 
 namespace {
 
+bool is_heif_brand(const uint8_t* p) {
+    static const char* const kBrands[] = {
+        "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs",
+        "heif", "mif1", "msf1", "avif", "avis", "avio",
+    };
+    for (const char* brand : kBrands)
+        if (std::memcmp(p, brand, 4) == 0)
+            return true;
+    return false;
+}
+
 bool heif_signature(const uint8_t* data, size_t size) {
-    if (size < 12 || std::memcmp(data + 4, "ftyp", 4) != 0)
+    if (!data || size < 12 || std::memcmp(data + 4, "ftyp", 4) != 0)
         return false;
-    // Common HEIF/AVIF major brands and compatible brands. Accepting any
-    // ISO-BMFF file with ftyp is fine here because libheif validates it.
-    return true;
+    if (is_heif_brand(data + 8))
+        return true;
+    // Check the compatible brands list inside the ftyp box; ordinary MP4
+    // files with ftyp/mp42 must not reach libheif.
+    const uint32_t box_size = (static_cast<uint32_t>(data[0]) << 24) |
+                              (static_cast<uint32_t>(data[1]) << 16) |
+                              (static_cast<uint32_t>(data[2]) << 8) |
+                              static_cast<uint32_t>(data[3]);
+    size_t end = size;
+    if (box_size >= 16 && box_size < size)
+        end = box_size;
+    for (size_t off = 16; off + 4 <= end; off += 4)
+        if (is_heif_brand(data + off))
+            return true;
+    return false;
 }
 
 Image decode_heif(const uint8_t* data, size_t size, std::string* err) {
@@ -51,10 +75,11 @@ Image decode_heif(const uint8_t* data, size_t size, std::string* err) {
     if (e.code != heif_error_Ok || !handle)
         return fail(e.message ? e.message : "HEIF has no primary image");
 
-    const int w = heif_image_handle_get_width(handle);
-    const int h = heif_image_handle_get_height(handle);
+    const int handle_w = heif_image_handle_get_width(handle);
+    const int handle_h = heif_image_handle_get_height(handle);
     std::string reason;
-    if (!check_dimensions(w, h, limits::kMaxImagePixels, &reason, "HEIF image")) {
+    if (!check_dimensions(handle_w, handle_h, limits::kMaxImagePixels, &reason,
+                          "HEIF image")) {
         heif_image_handle_release(handle);
         heif_context_free(ctx);
         if (err)
@@ -67,13 +92,26 @@ Image decode_heif(const uint8_t* data, size_t size, std::string* err) {
                           heif_chroma_interleaved_RGBA, nullptr);
     std::string decode_error = e.message ? e.message : "HEIF decode failed";
     heif_image_handle_release(handle);
-    if (e.code != heif_error_Ok || !decoded)
+    if (e.code != heif_error_Ok || !decoded) {
+        if (decoded)
+            heif_image_release(decoded);
         return fail(std::move(decode_error));
+    }
 
-    int stride = 0;
+    // libheif may apply crop/rotation transformations while decoding, so the
+    // decoded channel dimensions can differ from the handle dimensions.
+    const int w = heif_image_get_width(decoded, heif_channel_interleaved);
+    const int h = heif_image_get_height(decoded, heif_channel_interleaved);
+    if (!check_dimensions(w, h, limits::kMaxImagePixels, &reason, "HEIF image")) {
+        heif_image_release(decoded);
+        return fail(reason.empty() ? "HEIF decoded dimensions are invalid" : reason);
+    }
+    size_t stride = 0;
     const uint8_t* plane =
-        heif_image_get_plane_readonly(decoded, heif_channel_interleaved, &stride);
-    if (!plane || stride < w * 4) {
+        heif_image_get_plane_readonly2(decoded, heif_channel_interleaved, &stride);
+    const size_t row_bytes = static_cast<size_t>(w) * 4;
+    if (!plane || stride < row_bytes ||
+        stride > std::numeric_limits<size_t>::max() / static_cast<size_t>(h)) {
         heif_image_release(decoded);
         return fail("HEIF image plane is unavailable");
     }
@@ -81,8 +119,7 @@ Image decode_heif(const uint8_t* data, size_t size, std::string* err) {
     try {
         Image img = Image::create(w, h);
         for (int y = 0; y < h; ++y)
-            std::memcpy(img.row(y), plane + static_cast<size_t>(y) * stride,
-                        static_cast<size_t>(w) * 4);
+            std::memcpy(img.row(y), plane + static_cast<size_t>(y) * stride, row_bytes);
         heif_image_release(decoded);
         heif_context_free(ctx);
         return img;
@@ -97,6 +134,18 @@ Image decode_heif(const uint8_t* data, size_t size, std::string* err) {
         heif_context_free(ctx);
         if (err)
             *err = "HEIF image is too large to decode";
+        return {};
+    } catch (const std::exception& ex) {
+        heif_image_release(decoded);
+        heif_context_free(ctx);
+        if (err)
+            *err = ex.what();
+        return {};
+    } catch (...) {
+        heif_image_release(decoded);
+        heif_context_free(ctx);
+        if (err)
+            *err = "HEIF decode failed";
         return {};
     }
 }
@@ -114,7 +163,8 @@ public:
     ~HeifAnimationSource() override {
         if (mTrack)
             heif_track_release(mTrack);
-        heif_context_free(mCtx);
+        if (mCtx)
+            heif_context_free(mCtx);
     }
     HeifAnimationSource(const HeifAnimationSource&) = delete;
     HeifAnimationSource& operator=(const HeifAnimationSource&) = delete;
@@ -147,15 +197,25 @@ public:
             return false;
         }
 
+        if (mFrameCount >= limits::kMaxAnimFrames) {
+            heif_image_release(img);
+            if (err)
+                *err = "animation has too many frames (limit " +
+                       std::to_string(limits::kMaxAnimFrames) + ")";
+            return false;
+        }
+
         const int w = heif_image_get_width(img, heif_channel_interleaved);
         const int h = heif_image_get_height(img, heif_channel_interleaved);
-        int stride = 0;
+        size_t stride = 0;
         const uint8_t* plane =
-            heif_image_get_plane_readonly(img, heif_channel_interleaved, &stride);
+            heif_image_get_plane_readonly2(img, heif_channel_interleaved, &stride);
         const uint32_t duration = heif_image_get_duration(img);
         std::string reason;
+        const size_t row_bytes = w > 0 ? static_cast<size_t>(w) * 4 : 0;
         if (!plane || !check_dimensions(w, h, limits::kMaxImagePixels, &reason, "HEIF image") ||
-            stride < w * 4) {
+            stride < row_bytes ||
+            (h > 0 && stride > std::numeric_limits<size_t>::max() / static_cast<size_t>(h))) {
             heif_image_release(img);
             if (err && err->empty())
                 *err = reason.empty() ? "HEIF image plane is unavailable" : reason;
@@ -173,8 +233,9 @@ public:
             Image frame = Image::create(w, h);
             for (int y = 0; y < h; ++y)
                 std::memcpy(frame.row(y), plane + static_cast<size_t>(y) * stride,
-                            static_cast<size_t>(w) * 4);
+                            row_bytes);
             heif_image_release(img);
+            ++mFrameCount;
             out->img = std::move(frame);
             out->delay_ms = frame_delay_ms(duration, mTimescale);
             return true;
@@ -188,6 +249,16 @@ public:
             if (err)
                 *err = "HEIF image is too large to decode";
             return false;
+        } catch (const std::exception& ex) {
+            heif_image_release(img);
+            if (err)
+                *err = ex.what();
+            return false;
+        } catch (...) {
+            heif_image_release(img);
+            if (err)
+                *err = "HEIF sequence decode failed";
+            return false;
         }
     }
 
@@ -197,17 +268,23 @@ public:
             mTrack = nullptr;
         }
         mTotalPixels = 0;
+        mFrameCount = 0;
         // libheif has no track rewind, so rebuild the context from the bytes
         // the caller keeps alive for the lifetime of this source.
-        if (mCtx)
+        if (mCtx) {
             heif_context_free(mCtx);
+            mCtx = nullptr;
+        }
         mCtx = heif_context_alloc();
         if (!mCtx)
             return false;
         const heif_error e =
             heif_context_read_from_memory_without_copy(mCtx, mData, mSize, nullptr);
-        if (e.code != heif_error_Ok)
+        if (e.code != heif_error_Ok) {
+            heif_context_free(mCtx);
+            mCtx = nullptr;
             return false;
+        }
         mTrack = heif_context_get_track(mCtx, 0);
         return mTrack != nullptr;
     }
@@ -226,6 +303,7 @@ private:
     size_t mSize;
     uint32_t mTimescale;
     uint64_t mTotalPixels = 0;
+    size_t mFrameCount = 0;
 };
 
 std::unique_ptr<AnimationSource> open_heif_animation_source(const uint8_t* data,
@@ -261,7 +339,19 @@ std::unique_ptr<AnimationSource> open_heif_animation_source(const uint8_t* data,
             *err = reason;
         return nullptr;
     }
-    return std::make_unique<HeifAnimationSource>(ctx, data, size, timescale);
+    try {
+        return std::make_unique<HeifAnimationSource>(ctx, data, size, timescale);
+    } catch (const std::bad_alloc&) {
+        heif_context_free(ctx);
+        if (err && err->empty())
+            *err = "not enough memory to decode HEIF animation";
+        return nullptr;
+    } catch (...) {
+        heif_context_free(ctx);
+        if (err && err->empty())
+            *err = "HEIF animation decode failed";
+        return nullptr;
+    }
 }
 
 } // namespace

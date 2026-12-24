@@ -15,6 +15,9 @@ class Window;
 class Dnd {
 public:
     Dnd(Connection& conn, Events& events, Window& window);
+    ~Dnd();
+    Dnd(const Dnd&) = delete;
+    Dnd& operator=(const Dnd&) = delete;
 
 private:
     // wl_data_device_manager / wl_data_device
@@ -41,6 +44,9 @@ private:
     wl_data_device* mDevice = nullptr;
     wl_data_offer* mPendingOffer = nullptr; // announced, not yet used
     wl_data_offer* mActiveOffer = nullptr;   // entered/selected
+    bool mPendingHasUriList = false;
+    bool mActiveAccepted = false;
+    uint32_t mActiveAction = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
     uint32_t mManagerVersion = 0;
 };
 

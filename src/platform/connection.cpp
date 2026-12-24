@@ -6,7 +6,9 @@
 #include "xdg-shell-protocol.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <exception>
 
 namespace aether {
 
@@ -36,8 +38,12 @@ Connection::~Connection() {
         wl_shm_destroy(mShm);
     if (mCompositor)
         wl_compositor_destroy(mCompositor);
-    for (auto& [out, st] : mOutputs)
-        wl_output_destroy(out);
+    for (auto& [out, st] : mOutputs) {
+        if (st.version >= WL_OUTPUT_RELEASE_SINCE_VERSION)
+            wl_output_release(out);
+        else
+            wl_output_destroy(out);
+    }
     if (mRegistry)
         wl_registry_destroy(mRegistry);
     if (mDisplay)
@@ -110,6 +116,8 @@ void Connection::handle_global(void* data, wl_registry* registry, uint32_t name,
             static_cast<wl_output*>(wl_registry_bind(registry, name, &wl_output_interface, ver));
         OutputState st;
         st.output = output;
+        st.name = name;
+        st.version = ver;
         st.scale = 1;
         self->mOutputs.emplace(output, st);
         static const wl_output_listener listener = {
@@ -120,7 +128,35 @@ void Connection::handle_global(void* data, wl_registry* registry, uint32_t name,
     }
 }
 
-void Connection::handle_global_remove(void*, wl_registry*, uint32_t) {}
+void Connection::handle_global_remove(void* data, wl_registry*, uint32_t name) {
+    auto* self = static_cast<Connection*>(data);
+    auto it = self->mOutputs.end();
+    for (auto i = self->mOutputs.begin(); i != self->mOutputs.end(); ++i) {
+        if (i->second.name == name) {
+            it = i;
+            break;
+        }
+    }
+    if (it == self->mOutputs.end())
+        return;
+    wl_output* output = it->first;
+    const uint32_t version = it->second.version;
+    self->mOutputs.erase(it);
+    if (version >= WL_OUTPUT_RELEASE_SINCE_VERSION)
+        wl_output_release(output);
+    else
+        wl_output_destroy(output);
+    if (self->mOutputRemoved) {
+        try {
+            self->mOutputRemoved(output);
+        } catch (const std::exception& e) {
+            // Wayland dispatch callbacks must not propagate exceptions.
+            std::fprintf(stderr, "aether: output removal callback failed: %s\n", e.what());
+        } catch (...) {
+            std::fprintf(stderr, "aether: output removal callback failed\n");
+        }
+    }
+}
 
 void Connection::handle_output_geometry(void*, wl_output*, int32_t, int32_t, int32_t, int32_t,
                                         int32_t, const char*, const char*, int32_t) {}
@@ -131,7 +167,7 @@ void Connection::handle_output_scale(void* data, wl_output* output, int32_t fact
     auto* self = static_cast<Connection*>(data);
     auto it = self->mOutputs.find(output);
     if (it != self->mOutputs.end())
-        it->second.scale = std::max(1, factor);
+        it->second.scale = std::clamp(factor, 1, 32);
 }
 
 void Connection::handle_output_name(void*, wl_output*, const char*) {}

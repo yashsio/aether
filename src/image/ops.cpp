@@ -6,14 +6,63 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef __linux__
+#include <sys/xattr.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <new>
+#include <stdexcept>
+#include <vector>
 
 namespace aether {
+
+namespace {
+
+#ifdef __linux__
+// Best-effort metadata copy for an atomically replaced file: extended
+// attributes are not essential to the image, so failures are ignored.
+void copy_xattrs_best_effort(const std::string& src, int dst_fd) {
+    constexpr size_t kMaxXattrs = 256;
+    constexpr size_t kMaxXattrValue = 64 * 1024;
+    const ssize_t listed = ::listxattr(src.c_str(), nullptr, 0);
+    if (listed <= 0 || static_cast<size_t>(listed) > kMaxXattrValue || listed > 65536)
+        return;
+    std::vector<char> names(static_cast<size_t>(listed));
+    const ssize_t n = ::listxattr(src.c_str(), names.data(), names.size());
+    if (n <= 0)
+        return;
+    size_t pos = 0;
+    size_t count = 0;
+    const size_t end = std::min(static_cast<size_t>(n), names.size());
+    while (pos < end && count++ < kMaxXattrs) {
+        const char* name = names.data() + pos;
+        const size_t name_len = strnlen(name, end - pos);
+        if (name_len == 0 || name_len == end - pos)
+            break;
+        const ssize_t value_len = ::getxattr(src.c_str(), name, nullptr, 0);
+        if (value_len >= 0 && static_cast<size_t>(value_len) <= kMaxXattrValue) {
+            std::vector<uint8_t> value(static_cast<size_t>(value_len));
+            if (value.empty() ||
+                ::getxattr(src.c_str(), name, value.data(), value.size()) == value_len) {
+                ::fsetxattr(dst_fd, name, value.empty() ? nullptr : value.data(),
+                            value.size(), 0);
+            }
+        }
+        pos += name_len + 1;
+    }
+}
+#else
+void copy_xattrs_best_effort(const std::string&, int) {}
+#endif
+
+} // namespace
 
 std::vector<Image> build_mip_levels(const Image& src) {
     std::vector<Image> levels;
@@ -152,7 +201,26 @@ bool save_image(const std::string& path, const Image& img, std::string* err) {
             *err = "cannot re-encode '." + ext + "'";
         return false;
     }
-    std::vector<uint8_t> bytes = codec->encode(img, err);
+    std::vector<uint8_t> bytes;
+    try {
+        bytes = codec->encode(img, err);
+    } catch (const std::bad_alloc&) {
+        if (err)
+            *err = "not enough memory to encode image";
+        return false;
+    } catch (const std::length_error&) {
+        if (err)
+            *err = "image is too large to encode";
+        return false;
+    } catch (const std::exception& e) {
+        if (err)
+            *err = e.what();
+        return false;
+    } catch (...) {
+        if (err)
+            *err = "encode failed";
+        return false;
+    }
     if (bytes.empty())
         return false;
 
@@ -175,10 +243,24 @@ bool save_image(const std::string& path, const Image& img, std::string* err) {
     // failed encode/write can never truncate or corrupt the user's original.
     static std::atomic<uint64_t> counter{0};
     const fs::path dir = target.parent_path().empty() ? fs::path(".") : target.parent_path();
-    const std::string tmp_name = target.filename().string() + ".aether-tmp-" +
-                                 std::to_string(static_cast<long long>(::getpid())) + "-" +
-                                 std::to_string(counter.fetch_add(1));
-    const fs::path tmp = dir / tmp_name;
+    const std::string suffix = ".aether-tmp-" +
+                               std::to_string(static_cast<long long>(::getpid())) + "-" +
+                               std::to_string(counter.fetch_add(1));
+    long name_max_value = ::pathconf(dir.c_str(), _PC_NAME_MAX);
+    const size_t name_max =
+        name_max_value > 0 ? static_cast<size_t>(name_max_value) : 255u;
+    if (suffix.size() + 1 > name_max) {
+        if (err)
+            *err = "cannot create temporary file name";
+        return false;
+    }
+    std::string base_name = target.filename().string();
+    if (base_name.empty())
+        base_name = "file";
+    const size_t keep = name_max - suffix.size();
+    if (base_name.size() > keep)
+        base_name.resize(keep);
+    const fs::path tmp = dir / (base_name + suffix);
 
     const auto fail = [&](const std::string& why) {
         if (err)
@@ -192,10 +274,18 @@ bool save_image(const std::string& path, const Image& img, std::string* err) {
     if (fd < 0)
         return fail("cannot create temporary file: " + std::string(std::strerror(errno)));
 
-    if (preserve_mode && ::fchmod(fd, mode) != 0) {
-        const int saved = errno;
-        ::close(fd);
-        return fail("cannot set file mode: " + std::string(std::strerror(saved)));
+    if (preserve_mode) {
+        // Preserve ownership too when permitted; fchown can clear set-id bits,
+        // so restore the exact mode afterwards.
+        if (::fchown(fd, st.st_uid, st.st_gid) != 0) {
+            // Best effort (usually EPERM when replacing a file we do not own).
+        }
+        if (::fchmod(fd, mode) != 0) {
+            const int saved = errno;
+            ::close(fd);
+            return fail("cannot set file mode: " + std::string(std::strerror(saved)));
+        }
+        copy_xattrs_best_effort(target.string(), fd);
     }
 
     size_t written = 0;

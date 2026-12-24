@@ -67,8 +67,25 @@ std::string modified_iso(const std::string& path) {
 
 App::App(Host& host) : mHost(host) {
     mFont.load(kFontData, sizeof(kFontData));
-    for (int i = 0; i < 2; ++i)
-        mWorkers.emplace_back([this] { worker_loop(); });
+    mWorkers.reserve(2);
+    try {
+        for (int i = 0; i < 2; ++i)
+            mWorkers.emplace_back([this] { worker_loop(); });
+    } catch (...) {
+        {
+            std::lock_guard<std::mutex> lock(mAsyncMutex);
+            mStop = true;
+            mQueue.clear();
+            mQueuedPaths.clear();
+        }
+        mAsyncCv.notify_all();
+        for (std::thread& t : mWorkers) {
+            if (t.joinable())
+                t.join();
+        }
+        mWorkers.clear();
+        throw;
+    }
 }
 
 App::~App() {
@@ -115,30 +132,37 @@ void App::maybe_reraster_svg() {
     if (desired <= mSvgRasterScale * 1.5)
         return;
     mSvgRerastering = true;
-    Image sharp;
-    std::string err;
-    const bool ok = rasterize_svg(mLoaded->svg.data(), mLoaded->svg.size(), desired, &sharp,
-                                  &err);
-    if (!ok || sharp.empty()) {
+    try {
+        Image sharp;
+        std::string err;
+        const bool ok = rasterize_svg(mLoaded->svg.data(), mLoaded->svg.size(), desired,
+                                      &sharp, &err);
+        if (!ok || sharp.empty()) {
+            mSvgRasterScale = desired; // don't repeatedly retry on every tick
+            mSvgRerastering = false;
+            return;
+        }
+        const Image& cur = source_image();
+        const uint64_t new_px = static_cast<uint64_t>(sharp.w) * sharp.h;
+        const uint64_t old_px = static_cast<uint64_t>(cur.w) * cur.h;
+        mSvgRasterScale = desired;
+        if (new_px <= old_px) {
+            mSvgRerastering = false;
+            return; // already at the raster cap
+        }
+        mSvgSharp = std::move(sharp);
+        rebuild_display();
+        if (mFitMode)
+            fit_now();
+        else {
+            clamp_offsets();
+            mHost.invalidate();
+        }
+    } catch (...) {
+        // Rasterization runs from input/configuration callbacks; never let an
+        // allocation failure escape into the Wayland dispatch loop.
         mSvgRerastering = false;
-        mSvgRasterScale = desired; // don't repeatedly retry on every tick
         return;
-    }
-    const Image& cur = source_image();
-    const uint64_t new_px = static_cast<uint64_t>(sharp.w) * sharp.h;
-    const uint64_t old_px = static_cast<uint64_t>(cur.w) * cur.h;
-    mSvgRasterScale = desired;
-    if (new_px <= old_px) {
-        mSvgRerastering = false;
-        return; // already at the raster cap
-    }
-    mSvgSharp = std::move(sharp);
-    rebuild_display();
-    if (mFitMode)
-        fit_now();
-    else {
-        clamp_offsets();
-        mHost.invalidate();
     }
     mSvgRerastering = false;
 }
@@ -387,7 +411,7 @@ bool App::load_file(const std::string& path, bool rebuild_directory) {
     }
 
     if (hit) {
-        install_loaded(hit);
+        install_loaded(hit, abs);
         return true;
     }
     mAsyncCv.notify_all();
@@ -414,10 +438,12 @@ void App::show_help_overlay() {
     mHost.invalidate();
 }
 
-void App::install_loaded(const std::shared_ptr<const LoadedImage>& loaded) {
+void App::install_loaded(const std::shared_ptr<const LoadedImage>& loaded,
+                         const std::string& path) {
     if (!loaded)
         return;
     mLoaded = loaded;
+    mLoadedPath = path;
     mAnimIndex = 0;
     mAnimFrame = Image{};
     mAnimFailed = false;
@@ -442,6 +468,7 @@ void App::install_loaded(const std::shared_ptr<const LoadedImage>& loaded) {
 
 void App::handle_load_failure(const std::string& path, const std::string& err) {
     mLoaded.reset();
+    mLoadedPath.clear();
     mSvgSharp = Image{};
     mSvgRasterScale = 1.0;
     mMips.clear();
@@ -554,6 +581,7 @@ void App::worker_loop() {
 
 void App::on_wakeup() {
     std::shared_ptr<const LoadedImage> loaded;
+    std::string loaded_path;
     std::string failed_path, failed_err;
     {
         std::lock_guard<std::mutex> lock(mAsyncMutex);
@@ -562,6 +590,7 @@ void App::on_wakeup() {
         auto it = mCache.find(mPendingPath);
         if (it != mCache.end()) {
             loaded = it->second.loaded;
+            loaded_path = mPendingPath;
             it->second.use = ++mUseClock;
             mPendingPath.clear();
             mFailedPath.clear();
@@ -577,7 +606,7 @@ void App::on_wakeup() {
         }
     }
     if (loaded)
-        install_loaded(loaded);
+        install_loaded(loaded, loaded_path);
     else
         handle_load_failure(failed_path, failed_err);
 }
@@ -629,6 +658,7 @@ void App::delete_current() {
     if (mFiles.empty()) {
         mMips.clear();
         mLoaded.reset();
+        mLoadedPath.clear();
         mSvgSharp = Image{};
         mSvgRasterScale = 1.0;
         mAnimFrame = Image{};
@@ -665,53 +695,82 @@ void App::rotate_left() {
 }
 
 void App::save_rotation() {
-    const std::string path = current_path();
-    if (path.empty() || mRotation == 0)
-        return;
+    try {
+        const std::string path = current_path();
+        if (path.empty() || mRotation == 0)
+            return;
+        if (!mLoaded || mLoadedPath != path) {
+            // Navigation is still decoding the requested image; its rotation
+            // state is not available yet.
+            set_status("Image is still loading");
+            return;
+        }
 
-    std::vector<uint8_t> bytes;
-    std::string err;
-    Image original;
-    if (!read_file(path, &bytes, &err) ||
-        !decode_image(bytes.data(), bytes.size(), &original, &err) || original.empty()) {
-        set_status("Failed to save rotated image");
-        return;
-    }
-    Image rotated = rotate_quarters(original, mRotation / 90);
+        std::vector<uint8_t> bytes;
+        std::string err;
+        Image original;
+        if (!read_file(path, &bytes, &err) ||
+            !decode_image(bytes.data(), bytes.size(), &original, &err) || original.empty()) {
+            set_status("Failed to save rotated image");
+            return;
+        }
+        Image rotated = rotate_quarters(original, mRotation / 90);
 
-    // SVG is vector and has no encoder; never overwrite it with raster bytes.
-    // Animated images and multi-page TIFFs would lose every frame but the
-    // first, so save a rotated PNG next to them instead of replacing them.
-    const fs::path source(path);
-    const std::string ext = lowercase_extension(source);
-    bool preserve_original = mLoaded && mLoaded->animated();
-    if (!preserve_original && (ext == "tif" || ext == "tiff") &&
-        tiff_page_count(bytes.data(), bytes.size()) > 1)
-        preserve_original = true;
-    if (ext == "svg" || preserve_original) {
-        const fs::path sibling =
-            source.parent_path() / (source.stem().string() + ".rotated.png");
-        if (save_image(sibling.string(), rotated, &err))
-            set_status("Saved rotation to " + sibling.filename().string());
-        else
-            set_status("Failed to save rotated image: " + err);
-        return;
-    }
-
-    if (save_image(path, rotated, &err)) {
-        mRotation = 0;
+        // SVG is vector and has no encoder; never overwrite it with raster bytes.
+        // Animated images and multi-page TIFFs would lose every frame but the
+        // first, so save a rotated PNG next to them instead of replacing them.
+        const fs::path source(path);
+        const std::string ext = lowercase_extension(source);
+        bool preserve_original = false;
         {
-            const std::string abs = absolute_normalized(path);
-            std::lock_guard<std::mutex> lock(mAsyncMutex);
-            auto it = mCache.find(abs);
-            if (it != mCache.end()) {
-                mCacheBytes -= it->second.bytes;
-                mCache.erase(it);
+            std::unique_ptr<AnimationSource> probe;
+            std::string probe_err;
+            try {
+                if (open_animation_source(bytes.data(), bytes.size(), &probe, &probe_err) &&
+                    probe && probe->frame_count() != 1)
+                    preserve_original = true;
+            } catch (...) {
+                // If probing fails unexpectedly, preserve the original rather
+                // than risk overwriting an animation with one rotated frame.
+                preserve_original = true;
             }
         }
-        load_file(path, false);
-    } else {
-        set_status("Failed to save rotated image: " + err);
+        if (!preserve_original && (ext == "tif" || ext == "tiff") &&
+            tiff_page_count(bytes.data(), bytes.size()) != 1)
+            preserve_original = true;
+        if (ext == "svg" || preserve_original) {
+            const fs::path sibling =
+                source.parent_path() / (source.stem().string() + ".rotated.png");
+            if (save_image(sibling.string(), rotated, &err))
+                set_status("Saved rotation to " + sibling.filename().string());
+            else
+                set_status("Failed to save rotated image: " + err);
+            return;
+        }
+
+        if (save_image(path, rotated, &err)) {
+            mRotation = 0;
+            {
+                const std::string abs = absolute_normalized(path);
+                std::lock_guard<std::mutex> lock(mAsyncMutex);
+                auto it = mCache.find(abs);
+                if (it != mCache.end()) {
+                    mCacheBytes -= it->second.bytes;
+                    mCache.erase(it);
+                }
+            }
+            load_file(path, false);
+        } else {
+            set_status("Failed to save rotated image: " + err);
+        }
+    } catch (const std::bad_alloc&) {
+        set_status("Failed to save rotated image: not enough memory");
+    } catch (const std::length_error&) {
+        set_status("Failed to save rotated image: image is too large");
+    } catch (const std::exception& e) {
+        set_status(std::string("Failed to save rotated image: ") + e.what());
+    } catch (...) {
+        set_status("Failed to save rotated image");
     }
 }
 
@@ -866,8 +925,12 @@ void App::on_key(Key key, unsigned mods) {
 }
 
 void App::on_paths_dropped(const std::vector<std::string>& paths) {
-    if (!paths.empty())
-        load_file(paths.front());
+    if (paths.empty())
+        return;
+    if (load_files(paths)) {
+        mShowHelp = false;
+        mHost.invalidate();
+    }
 }
 
 void App::on_pinch_begin(double, double) {
@@ -934,7 +997,7 @@ std::string App::meta_text() const {
 
     std::string text;
     text += "File: " + filename_of(path) + "\n";
-    text += "Path: " + fs::absolute(path).string() + "\n";
+    text += "Path: " + absolute_normalized(path) + "\n";
     std::error_code ec;
     const auto size = fs::file_size(path, ec);
     if (!ec)

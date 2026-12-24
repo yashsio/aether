@@ -84,7 +84,8 @@ bool read_file(const std::string& path, std::vector<uint8_t>* out, std::string* 
                size_t max_bytes = limits::kMaxFileBytes);
 
 // Number of pages (IFDs) in a TIFF file. Returns 1 when the data is not TIFF
-// or TIFF support is not compiled in.
+// or TIFF support is not compiled in, and 0 when it looks like TIFF but
+// cannot be parsed.
 int tiff_page_count(const uint8_t* data, size_t size);
 
 } // namespace aether

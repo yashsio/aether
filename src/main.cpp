@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <exception>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -143,8 +144,19 @@ int main(int argc, char** argv) {
 
         if (window.dirty()) {
             const auto t0 = std::chrono::steady_clock::now();
-            const Frame frame = app.frame(window.buffer_width(), window.buffer_height());
-            const bool ok = window.render(frame);
+            bool ok = false;
+            try {
+                const Frame frame = app.frame(window.buffer_width(), window.buffer_height());
+                ok = window.render(frame);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "aether: frame render failed: %s\n", e.what());
+                running = false;
+                break;
+            } catch (...) {
+                std::fprintf(stderr, "aether: frame render failed\n");
+                running = false;
+                break;
+            }
             if (ok) {
                 window.clear_dirty();
                 bench.add(elapsed_ms(t0));

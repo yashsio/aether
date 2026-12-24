@@ -103,7 +103,8 @@ private:
     struct DecodeTask {
         std::string path;
     };
-    void install_loaded(const std::shared_ptr<const LoadedImage>& loaded);
+    void install_loaded(const std::shared_ptr<const LoadedImage>& loaded,
+                        const std::string& path);
     void handle_load_failure(const std::string& path, const std::string& err);
     void worker_loop();
     void schedule_prefetch(const std::string& path);
@@ -111,6 +112,7 @@ private:
     Host& mHost;
 
     std::shared_ptr<const LoadedImage> mLoaded;
+    std::string mLoadedPath; // path mLoaded was installed for
     // Premultiplied downsampled levels of the source image (below full res).
     // Rotation is applied by the renderers, not baked into these mips.
     std::vector<Image> mMips;

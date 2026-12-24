@@ -96,6 +96,16 @@ Image decode_png(const uint8_t* data, size_t size, std::string* err) {
         if (err)
             *err = "PNG image is too large to decode";
         return {};
+    } catch (const std::exception& e) {
+        png_image_free(&image);
+        if (err)
+            *err = e.what();
+        return {};
+    } catch (...) {
+        png_image_free(&image);
+        if (err)
+            *err = "png decode failed";
+        return {};
     }
 }
 
@@ -116,23 +126,35 @@ std::vector<uint8_t> encode_png(const Image& img, std::string* err) {
             *err = image.message[0] ? image.message : "png encode failed";
         return {};
     }
-    std::vector<uint8_t> out;
     try {
+        std::vector<uint8_t> out;
         out.resize(size);
+        png_alloc_size_t written = size;
+        if (!png_image_write_to_memory(&image, out.data(), &written, 0, img.px.data(), 0,
+                                       nullptr)) {
+            if (err)
+                *err = image.message[0] ? image.message : "png encode failed";
+            return {};
+        }
+        out.resize(written);
+        return out;
     } catch (const std::bad_alloc&) {
         if (err)
             *err = "not enough memory to encode PNG image";
         return {};
-    }
-    png_alloc_size_t written = size;
-    if (!png_image_write_to_memory(&image, out.data(), &written, 0, img.px.data(), 0,
-                                   nullptr)) {
+    } catch (const std::length_error&) {
         if (err)
-            *err = image.message[0] ? image.message : "png encode failed";
+            *err = "PNG image is too large to encode";
+        return {};
+    } catch (const std::exception& e) {
+        if (err)
+            *err = e.what();
+        return {};
+    } catch (...) {
+        if (err)
+            *err = "png encode failed";
         return {};
     }
-    out.resize(written);
-    return out;
 }
 
 } // namespace

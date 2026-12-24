@@ -51,7 +51,11 @@ bool natural_less(const std::string& a, const std::string& b) {
 }
 
 std::vector<std::string> image_files_in(const std::string& path) {
-    const fs::path current = fs::absolute(fs::path(path)).lexically_normal();
+    std::error_code abs_ec;
+    fs::path current = fs::absolute(fs::path(path), abs_ec);
+    if (abs_ec)
+        current = fs::path(path);
+    current = current.lexically_normal();
     const std::vector<std::string>& exts = browse_extensions();
 
     std::vector<std::string> files;
