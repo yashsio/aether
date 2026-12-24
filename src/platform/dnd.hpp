@@ -44,6 +44,9 @@ private:
     wl_data_device* mDevice = nullptr;
     wl_data_offer* mPendingOffer = nullptr; // announced, not yet used
     wl_data_offer* mActiveOffer = nullptr;   // entered/selected
+    bool mPendingHasUriList = false;
+    bool mActiveAccepted = false;
+    uint32_t mActiveAction = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
     uint32_t mManagerVersion = 0;
 };
 

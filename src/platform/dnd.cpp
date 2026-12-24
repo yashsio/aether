@@ -12,11 +12,14 @@
 #include <chrono>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 
 namespace aether {
 
 namespace {
+
+constexpr const char* kFileUriMime = "text/uri-list";
 
 // Send pending Wayland requests, waiting for the socket to become writable if
 // the connection buffer is full. Without this, a receive request could sit in
@@ -138,25 +141,40 @@ void Dnd::handle_data_offer(void* data, wl_data_device*, wl_data_offer* offer) {
     };
     wl_data_offer_add_listener(offer, &listener, self);
     self->mPendingOffer = offer;
+    self->mPendingHasUriList = false;
 }
 
-void Dnd::handle_enter(void* data, wl_data_device*, uint32_t, wl_surface* surface,
+void Dnd::handle_enter(void* data, wl_data_device*, uint32_t serial, wl_surface* surface,
                        wl_fixed_t, wl_fixed_t, wl_data_offer* offer) {
     auto* self = static_cast<Dnd*>(data);
-    if (self->mPendingOffer == offer)
+    bool has_uri_list = false;
+    if (offer && offer == self->mPendingOffer) {
+        has_uri_list = self->mPendingHasUriList;
         self->mPendingOffer = nullptr;
+        self->mPendingHasUriList = false;
+    }
     if (self->mActiveOffer && self->mActiveOffer != offer)
         self->destroy_offer(self->mActiveOffer);
     self->mActiveOffer = offer;
+    self->mActiveAccepted = false;
+    self->mActiveAction = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
     if (!offer || surface != self->mWindow.surface())
         return;
+    if (!has_uri_list) {
+        wl_data_offer_accept(offer, serial, nullptr);
+        return;
+    }
     if (self->mManagerVersion >= 3)
         wl_data_offer_set_actions(offer, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY,
                                   WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+    wl_data_offer_accept(offer, serial, kFileUriMime);
+    self->mActiveAccepted = true;
 }
 
 void Dnd::handle_leave(void* data, wl_data_device*) {
     auto* self = static_cast<Dnd*>(data);
+    self->mActiveAccepted = false;
+    self->mActiveAction = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
     self->destroy_offer(self->mActiveOffer);
 }
 
@@ -165,13 +183,17 @@ void Dnd::handle_motion(void*, wl_data_device*, uint32_t, wl_fixed_t, wl_fixed_t
 void Dnd::handle_drop(void* data, wl_data_device*) {
     auto* self = static_cast<Dnd*>(data);
     wl_data_offer* offer = self->mActiveOffer;
+    const bool accepted = self->mActiveAccepted;
+    const bool copied = self->mActiveAction == WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
     self->mActiveOffer = nullptr;
+    self->mActiveAccepted = false;
+    self->mActiveAction = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
     if (!offer)
         return;
 
     int fds[2] = {-1, -1};
-    if (pipe2(fds, O_CLOEXEC) == 0) {
-        wl_data_offer_receive(offer, "text/uri-list", fds[1]);
+    if (accepted && pipe2(fds, O_CLOEXEC) == 0) {
+        wl_data_offer_receive(offer, kFileUriMime, fds[1]);
         close(fds[1]);
         // Flush before reading: the compositor cannot write the pipe until it
         // has actually received the wl_data_offer.receive request.
@@ -196,7 +218,7 @@ void Dnd::handle_drop(void* data, wl_data_device*) {
             }
         }
     }
-    if (self->mManagerVersion >= 3)
+    if (accepted && copied && self->mManagerVersion >= 3)
         wl_data_offer_finish(offer);
     wl_data_offer_destroy(offer);
 }
@@ -204,14 +226,25 @@ void Dnd::handle_drop(void* data, wl_data_device*) {
 void Dnd::handle_selection(void* data, wl_data_device*, wl_data_offer* offer) {
     auto* self = static_cast<Dnd*>(data);
     // Clipboard is not used; destroy the offer we are handed.
-    if (offer && offer == self->mPendingOffer)
+    if (offer && offer == self->mPendingOffer) {
         self->mPendingOffer = nullptr;
+        self->mPendingHasUriList = false;
+    }
     if (offer && offer != self->mActiveOffer)
         wl_data_offer_destroy(offer);
 }
 
-void Dnd::handle_mime_types(void*, wl_data_offer*, const char*) {}
+void Dnd::handle_mime_types(void* data, wl_data_offer* offer, const char* mime_type) {
+    auto* self = static_cast<Dnd*>(data);
+    if (offer && offer == self->mPendingOffer && mime_type &&
+        std::strcmp(mime_type, kFileUriMime) == 0)
+        self->mPendingHasUriList = true;
+}
 void Dnd::handle_source_actions(void*, wl_data_offer*, uint32_t) {}
-void Dnd::handle_action(void*, wl_data_offer*, uint32_t) {}
+void Dnd::handle_action(void* data, wl_data_offer* offer, uint32_t action) {
+    auto* self = static_cast<Dnd*>(data);
+    if (offer && offer == self->mActiveOffer)
+        self->mActiveAction = action;
+}
 
 } // namespace aether
