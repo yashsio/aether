@@ -161,6 +161,8 @@ void App::maybe_reraster_svg() {
     } catch (...) {
         // Rasterization runs from input/configuration callbacks; never let an
         // allocation failure escape into the Wayland dispatch loop.
+        mSvgRerastering = false;
+        return;
     }
     mSvgRerastering = false;
 }
@@ -728,7 +730,9 @@ void App::save_rotation() {
                     probe && probe->frame_count() != 1)
                     preserve_original = true;
             } catch (...) {
-                // Probing is advisory; fall back to the other checks.
+                // If probing fails unexpectedly, preserve the original rather
+                // than risk overwriting an animation with one rotated frame.
+                preserve_original = true;
             }
         }
         if (!preserve_original && (ext == "tif" || ext == "tiff") &&

@@ -6,7 +6,9 @@
 #include "xdg-shell-protocol.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <exception>
 
 namespace aether {
 
@@ -147,8 +149,11 @@ void Connection::handle_global_remove(void* data, wl_registry*, uint32_t name) {
     if (self->mOutputRemoved) {
         try {
             self->mOutputRemoved(output);
-        } catch (...) {
+        } catch (const std::exception& e) {
             // Wayland dispatch callbacks must not propagate exceptions.
+            std::fprintf(stderr, "aether: output removal callback failed: %s\n", e.what());
+        } catch (...) {
+            std::fprintf(stderr, "aether: output removal callback failed\n");
         }
     }
 }

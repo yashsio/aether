@@ -11,6 +11,8 @@
 #include <cerrno>
 #include <chrono>
 #include <cctype>
+#include <cstdio>
+#include <exception>
 
 namespace aether {
 
@@ -185,9 +187,12 @@ void Dnd::handle_drop(void* data, wl_data_device*) {
         if (!paths.empty()) {
             try {
                 self->mEvents.on_paths_dropped(paths);
-            } catch (...) {
+            } catch (const std::exception& e) {
                 // Events run in a Wayland callback; never let exceptions cross
                 // the C ABI boundary.
+                std::fprintf(stderr, "aether: drop handler failed: %s\n", e.what());
+            } catch (...) {
+                std::fprintf(stderr, "aether: drop handler failed\n");
             }
         }
     }
