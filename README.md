@@ -15,7 +15,7 @@ hermetic, and dependency-light.
   <a href="https://github.com/yashsio/aether/actions/workflows/release.yml"><img src="https://github.com/yashsio/aether/actions/workflows/release.yml/badge.svg" alt="Release"></a>
   <a href="https://github.com/yashsio/aether/tags"><img src="https://img.shields.io/github/v/tag/yashsio/aether?include_prereleases&sort=semver" alt="GitHub Tag"></a>
   <a href="https://github.com/yashsio/aether/releases"><img src="https://img.shields.io/github/downloads/yashsio/aether/total" alt="Downloads"></a>
-  <a href="https://opensource.org/licenses/GPL-3.0"><img src="https://img.shields.io/badge/License-GPL-3.0-blue.svg" alt="License"></a>
+  <a href="https://opensource.org/licenses/GPL-3.0"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
 </p>
 
 ---
