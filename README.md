@@ -1,16 +1,26 @@
-# Aether
+<p align="center">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/aether-dark.svg">
+  <img src="assets/aether-light.svg" alt="aether" width="240">
+</p>
 
-A minimal, fast, **Wayland-native** image viewer in C++17 - built to be small,
+<h1 align="center">Aether</h1>
+
+<p align="center">
+  A minimal, fast, <b>Wayland-native</b> image viewer in C++17 — built to be small,
 hermetic, and dependency-light.
+</p>
 
-The baseline renderer draws pixels straight into a shared-memory (`wl_shm`)
-buffer with a minimal embedded rasterizer (no GTK/Qt, no Pango), and an
-optional EGL/GLES2 backend presents through the GPU with automatic CPU
-fallback. Baseline codecs are vendored (stb/nanosvg plus in-house GIF/APNG
-handling); harder formats are delegated to optional system libraries detected
-at configure time.
+<p align="center">
+  <a href="https://github.com/yashsio/aether/actions/workflows/ci.yml"><img src="https://github.com/yashsio/aether/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/yashsio/aether/actions/workflows/release.yml"><img src="https://github.com/yashsio/aether/actions/workflows/release.yml/badge.svg" alt="Release"></a>
+  <a href="https://github.com/yashsio/aether/tags"><img src="https://img.shields.io/github/v/tag/yashsio/aether?include_prereleases&sort=semver" alt="GitHub Tag"></a>
+  <a href="https://github.com/yashsio/aether/releases"><img src="https://img.shields.io/github/downloads/yashsio/aether/total" alt="Downloads"></a>
+  <a href="https://opensource.org/licenses/GPL-3.0"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
+</p>
 
-## Highlights
+---
+
+## Features
 
 - **Formats**: PNG, JPEG, BMP, TGA, GIF, HDR, PSD, PNM, PIC and SVG out of the
   box; optional TIFF, HEIF/AVIF, JPEG XL, WebP and camera RAW, plus preferred
@@ -24,11 +34,34 @@ at configure time.
 - **Color management**: embedded ICC profiles (JPEG, PNG, WebP, HEIF/AVIF) are
   converted to sRGB with lcms2 when available, so wide-gamut photos display
   with their intended colors.
+- **GPU accelerated**: optional EGL/GLES2 backend presents through the GPU with
+  automatic CPU fallback.
+- **Minimal**: The baseline renderer draws pixels straight into a shared-memory
+  (wl_shm) buffer with a minimal embedded rasterizer (no GTK/Qt, no Pango).
+
+## Quick start
+
+Prebuilt static binaries (x86_64 and aarch64, core codecs + WebP, CPU renderer)
+are attached to [releases](https://github.com/yashsio/aether/releases) as tarballs
+with a `SHA256SUMS` file, CycloneDX SBOMs and signed build provenance
+attestations.
 
 ## Build
 
 ```sh
 cmake -B build
+cmake --build build -j"$(nproc)"
+./build/aether path/to/photo.jpg
+```
+
+You can also customize the build as per you choice with available options.
+Checkout [Building](docs/build.md) for details.
+
+```sh
+#(CPU renderer only; enable GPU with -DAETHER_GL=ON)
+cmake -B build -DAETHER_GL=OFF -DAETHER_WEBP=ON -DAETHER_PNG=ON -DAETHER_JPEG=ON \
+  -DAETHER_TIFF=OFF -DAETHER_JXL=OFF -DAETHER_HEIF=OFF -DAETHER_RAW=OFF \
+  -DAETHER_RSVG=OFF -DAETHER_JXL=OFF -DAETHER_RSVG=OFF
 cmake --build build -j"$(nproc)"
 ./build/aether path/to/photo.jpg
 ```
@@ -59,10 +92,8 @@ Add the flake as an input:
 Then enable it through the module (NixOS):
 
 ```nix
+{ inputs, ... }: 
 {
-  inputs,
-  ...
-}: {
   imports = [ inputs.aether.nixosModules.default ];
   programs.aether.enable = true;
 }
@@ -90,12 +121,6 @@ The default package enables all optional codecs and the GPU backend. Override
 `withGL` / `withCodecs` on the package to trim it, e.g.
 `inputs.aether.packages.${pkgs.system}.default.override { withGL = false; withCodecs = false; }`;
 see [Building](docs/build.md) for details.
-
-Prebuilt static binaries (x86_64 and aarch64, core codecs plus WebP) are
-attached to [releases](https://github.com/yashsio/aether/releases) as tarballs
-with a `SHA256SUMS` file, CycloneDX SBOMs and signed build provenance
-attestations. Changes are tracked by hand in [CHANGELOG.md](CHANGELOG.md); see
-[Releasing](docs/releasing.md) for the release process.
 
 ## Documentation
 

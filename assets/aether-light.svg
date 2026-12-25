@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- element tile frame -->
+  <rect x="152" y="198" width="716" height="670" rx="12" ry="12"
+        fill="none" stroke="#ffffff" stroke-width="18"
+        stroke-linejoin="round"/>
+
+  <!-- element symbol "Ae" -->
+  <text x="516" y="634" text-anchor="middle"
+        font-family="Helvetica, Arial, sans-serif" font-weight="700"
+        font-size="322" letter-spacing="-10"
+        textLength="420" lengthAdjust="spacingAndGlyphs"
+        fill="#ffffff">Ae</text>
+
+  <!-- element name "AETHER" -->
+  <text x="508" y="783" text-anchor="middle"
+        font-family="Helvetica, Arial, sans-serif" font-weight="700"
+        font-size="78" letter-spacing="1"
+        textLength="325" lengthAdjust="spacingAndGlyphs"
+        fill="#ffffff">AETHER</text>
+
+  <!-- divider rule -->
+  <line x1="232" y1="812" x2="792" y2="812"
+        stroke="#ffffff" stroke-width="15" stroke-linecap="round"/>
+</svg>
