@@ -1,6 +1,6 @@
 <p align="center">
-  <source media="(prefers-color-scheme: dark)" srcset="assets/aether-dark.svg">
-  <img src="assets/aether-light.svg" alt="aether" width="240">
+  <img src="./assets/aether-light.svg#gh-dark-mode-only" alt="Aether logo" width="240">
+  <img src="./assets/aether-dark.svg#gh-light-mode-only" alt="Aether logo" width="240">
 </p>
 
 <h1 align="center">Aether</h1>
